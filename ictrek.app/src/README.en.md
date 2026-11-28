@@ -1,5 +1,7 @@
 # v-Octop
 
+During upgrades, keep app storage and select `amd-cpu` for `amd` or `arm-cpu` for `arm`. Supply the new `profiles` explicitly when using the VOS API. Select the matching old Profile on rollback. Application APIs stay the same.
+
 An Octop-based VOS AI assistant with separate experts, conversations, memory, databases and workspaces for each user.
 
 Open v-Octop in VOS. Platform identity signs in silently. Choose the default assistant or create an expert, describe a task, and manage generated files in the expert workspace.

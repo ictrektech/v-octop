@@ -71,7 +71,7 @@ x-v-octop-base: &v-octop-base
 services:
   v-octop-amd:
     <<: *v-octop-base
-    profiles: ["amd"]
+    profiles: ["amd-cpu"]
     image: ${V_AGENT_AMD_IMAGE}
     pull_policy: always
     mem_limit: ${V_AGENT_MEM_LIMIT:-8g}
@@ -79,7 +79,7 @@ services:
 
   v-octop-arm:
     <<: *v-octop-base
-    profiles: ["arm"]
+    profiles: ["arm-cpu"]
     image: ${V_AGENT_ARM_IMAGE}
     pull_policy: always
     mem_limit: ${V_AGENT_MEM_LIMIT:-8g}
