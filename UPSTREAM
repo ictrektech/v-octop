@@ -17,7 +17,7 @@ Additional adaptation reference: ictrektech/v-harness 1363fc734d (VOS 0.1.12), s
 
 Previous synchronization: upstream/develop 44c22434b090cb78d3a4a2d6fad786e7bbc95863 (2026-10-29).
 Latest synchronization: upstream/main bf134dbd (v1.0.3b6, 2026-11-17).
-Preserve Linux-only VOS CI and keep upstream account/PR workflows archived.
+Preserve Linux-only VOS CI and omit upstream workflow files when merging.
 v-harness adaptation review: 73619167c3 (0.1.19), image result delivery and
 PhotoCraft preview/session discipline; retain native v-Octop capability tools.
 

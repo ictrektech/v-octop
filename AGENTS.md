@@ -403,7 +403,7 @@ Boundary rules are in [§5](#5-module-boundaries). Additionally:
 5. Build only affected images with explicit architecture/sheets. Publish independent `v-Octop` images and Feishu columns; do not replace v-harness images. Verify publication and recorded tags.
 6. Run `ictrek.app/scripts/update_version.sh` locally after image publication. It creates only the VOS trigger tag; GitHub Actions creates the public version, package and App Store publication. Confirm results, then push the final VAI submodule reference.
 
-Only Linux VOS CI, CodeQL security checks and the VOS release workflow remain active. Upstream Windows/live-provider checks, issue automation and publication workflows are retained as `.yml.upstream`. Use `UPSTREAM` to synchronize source without restoring their release policy.
+Keep Linux VOS CI and the VOS release workflow. Use `UPSTREAM` to synchronize source and omit upstream workflow files from the merge result.
 
 ## 11. Communication
 
