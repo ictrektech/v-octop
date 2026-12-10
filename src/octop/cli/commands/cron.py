@@ -33,6 +33,8 @@ def list_jobs(agent_id: str | None, as_user: str | None) -> None:
         rows = list_cron_offline(aid)
     except OctopError as exc:
         fail_octop(exc)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     if json_output_enabled():
         click.echo(_json.dumps(rows, indent=2))
         return
@@ -70,6 +72,9 @@ def list_jobs(agent_id: str | None, as_user: str | None) -> None:
     ),
 )
 @click.option("--task-type", default="agent")
+@click.option("--allow-all", is_flag=True, default=False, help="Skip tool approval on agent runs.")
+@click.option("--script-lang", default=None, help="python, bash, or powershell.")
+@click.option("--script-path", default=None, help="Workspace-relative script path.")
 def create_job(
     agent_id: str | None,
     as_user: str | None,
@@ -78,6 +83,9 @@ def create_job(
     fresh_thread: bool,
     thread_id: str | None,
     task_type: str,
+    allow_all: bool,
+    script_lang: str | None,
+    script_path: str | None,
 ) -> None:
     """Create a cron job."""
     from octop.cli.support.offline_ops import create_cron_offline, resolve_cron_user_id
@@ -95,9 +103,15 @@ def create_job(
             fresh_thread=fresh_thread,
             task_type=task_type,
             thread_id=thread_id,
+            allow_all=allow_all,
+            script_lang=script_lang,
+            script_source="file" if (script_path or "").strip() else None,
+            script_path=script_path,
         )
     except OctopError as exc:
         fail_octop(exc)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     click.echo(_json.dumps(row, indent=2))
     click.echo("hint: restart `octop run` to load new cron jobs into the running server.")
 
@@ -116,6 +130,8 @@ def delete_job(agent_id: str | None, cron_id: str, as_user: str | None) -> None:
         delete_cron_offline(aid, cron_id)
     except OctopError as exc:
         fail_octop(exc)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     click.echo("deleted")
 
 
@@ -134,6 +150,8 @@ def run_now(agent_id: str | None, cron_id: str, as_user: str | None) -> None:
         cron_run_now(aid, cron_id)
     except OctopError as exc:
         fail_octop(exc)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     except Exception as exc:
         raise click.ClickException(str(exc) or type(exc).__name__) from exc
     click.echo("ok")

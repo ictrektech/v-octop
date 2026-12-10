@@ -68,6 +68,9 @@ try {
     const schema = await (await fetch(base + prefix + '/api/openapi.json', { headers: { cookie } })).json();
     assert.equal(schema.info.title, 'v-Octop API');
     assert.equal(schema.info.version, '9.8.7');
+    assert.deepEqual(schema.servers, [{ url: prefix }]);
+    assert.match(schema.info.description, /VOS 会话/);
+    assert.equal((await fetch(base + prefix + '/api/docs', { headers: { cookie } })).status, 200);
     const connectors = await (await fetch(base + prefix + '/api/connector-instances', { headers: { cookie } })).json();
     const hub = connectors.filter(row => row.kind === 'mcphub');
     if (access_token === 'fixture-a') {

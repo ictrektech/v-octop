@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 
 from langchain_core.exceptions import ModelAuthenticationError, ModelPermissionDeniedError
 
@@ -26,26 +27,48 @@ _MODEL_SCOPE_RE = re.compile(r"not authorized to access model ([A-Za-z0-9._:-]+)
 INSUFFICIENT_BALANCE = f"{_PREFIX}stream_errors.insufficient_balance"
 CONTEXT_LENGTH = f"{_PREFIX}stream_errors.context_length"
 RECURSION_LIMIT = f"{_PREFIX}stream_errors.recursion_limit"
+TOOL_CALL_REPEAT = f"{_PREFIX}stream_errors.tool_call_repeat"
+TOOL_CALL_RUN_LIMIT = f"{_PREFIX}stream_errors.tool_call_run_limit"
+_TOOL_CALL_REPEAT_RE = re.compile(
+    r"\[tool_call_repeat\]\s*tool:\s*(?P<tool>.+)\ncount:\s*(?P<count>\d+)\nlimit:\s*(?P<limit>\d+)",
+    re.IGNORECASE,
+)
+# LangChain ``ToolCallLimitMiddleware`` (exit ``end`` / ``error``).
+_TOOL_CALL_RUN_LIMIT_RE = re.compile(
+    r"run limit exceeded \((?P<count>\d+)/(?P<limit>\d+) calls\)",
+    re.IGNORECASE,
+)
+_TOOL_CALL_THREAD_LIMIT_RE = re.compile(
+    r"thread limit exceeded \((?P<count>\d+)/(?P<limit>\d+) calls\)",
+    re.IGNORECASE,
+)
 TIMEOUT_NETWORK = f"{_PREFIX}stream_errors.timeout_network"
 PROVIDER_UNAVAILABLE = f"{_PREFIX}stream_errors.provider_unavailable"
 MODEL_CALL_FAILED = f"{_PREFIX}stream_errors.model_call_failed"
 PATH_OUTSIDE_ROOT = f"{_PREFIX}stream_errors.path_outside_root"
 INVALID_REQUEST = f"{_PREFIX}stream_errors.invalid_request"
+DATABASE_CORRUPT = f"{_PREFIX}stream_errors.database_corrupt"
 
 __all__ = [
     "AUTH",
     "CONTEXT_LENGTH",
+    "DATABASE_CORRUPT",
     "INSUFFICIENT_BALANCE",
     "INVALID_REQUEST",
     "MODEL_CALL_FAILED",
+    "MODEL_NOT_AUTHORIZED",
     "MODEL_RETRY_FAILURE_MARK",
     "PATH_OUTSIDE_ROOT",
     "PROVIDER_UNAVAILABLE",
     "RATE_LIMIT",
     "RECURSION_LIMIT",
+    "TOOL_CALL_REPEAT",
+    "TOOL_CALL_RUN_LIMIT",
     "STREAM_STALL",
     "TIMEOUT_NETWORK",
     "classify_stream_error_message",
+    "tool_call_repeat_vars",
+    "tool_call_run_limit_vars",
     "exception_display_message",
     "format_stream_error",
     "model_retry_failure_prompt",
@@ -100,13 +123,53 @@ def unwrap_model_retry_message(message: str) -> str:
     return stripped or msg
 
 
+def tool_call_repeat_vars(message: str) -> dict[str, str] | None:
+    """Parse the consecutive-call marker emitted by the limit middleware."""
+    match = _TOOL_CALL_REPEAT_RE.search(message)
+    if match is None:
+        return None
+    return {
+        "tool": match.group("tool").strip(),
+        "count": match.group("count"),
+        "limit": match.group("limit"),
+    }
+
+
+def tool_call_run_limit_vars(message: str) -> dict[str, str] | None:
+    """Parse LangChain's ``run limit exceeded (41/40 calls)`` sentence.
+
+    A thread-limit sentence uses the same placeholders when no run limit is present.
+    """
+    match = _TOOL_CALL_RUN_LIMIT_RE.search(message) or _TOOL_CALL_THREAD_LIMIT_RE.search(message)
+    if match is None:
+        return None
+    return {"count": match.group("count"), "limit": match.group("limit")}
+
+
+def _looks_like_sqlite_corruption(text: str) -> bool:
+    lower = text.lower()
+    return (
+        "database disk image is malformed" in lower
+        or "file is not a database" in lower
+        or "sqlite_corrupt" in lower
+    )
+
+
 def classify_stream_error_message(message: str) -> str | None:
     """Return a stable ``octop:stream_errors.*`` key for known model failures."""
+    if tool_call_repeat_vars(message) is not None:
+        return TOOL_CALL_REPEAT
+    if tool_call_run_limit_vars(message) is not None:
+        return TOOL_CALL_RUN_LIMIT
     msg = unwrap_model_retry_message(message)
     if not msg:
         return None
     lower = msg.lower()
     compact = lower.replace("_", "").replace(" ", "")
+
+    # Local SQLite corruption — must not look like a model-provider outage.
+    if _looks_like_sqlite_corruption(lower):
+        return DATABASE_CORRUPT
 
     # Tool / backend path jail — must not look like a model-provider outage.
     if "outside root directory" in lower or "path traversal not allowed" in lower:
@@ -235,6 +298,17 @@ def exception_display_message(exc: BaseException | str) -> str:
     return f"{type(exc).__name__} <- {type(cause).__name__}"
 
 
+def _localized_classified(classified: str, source: str, locale: str | Locale) -> str:
+    key = classified.removeprefix(_PREFIX)
+    if classified == TOOL_CALL_REPEAT:
+        fields = tool_call_repeat_vars(source) or {}
+        return _format_template(key, locale, **fields)
+    if classified == TOOL_CALL_RUN_LIMIT:
+        fields = tool_call_run_limit_vars(source) or {}
+        return _format_template(key, locale, **fields)
+    return tr(key, locale)
+
+
 def stream_error_message(error: str | None, locale: str | Locale = "en") -> str:
     """Localized stream / model error for user-facing chat and IM output."""
     if not error:
@@ -245,7 +319,7 @@ def stream_error_message(error: str | None, locale: str | Locale = "en") -> str:
             return tr(key, locale)
     classified = classify_stream_error_message(error)
     if classified is not None:
-        return tr(classified.removeprefix(_PREFIX), locale)
+        return _localized_classified(classified, error, locale)
     return error
 
 
@@ -268,6 +342,10 @@ def format_stream_error(exc: BaseException | str, locale: str | Locale = "en") -
                 locale,
                 model=scope.group(1),
             )
+        if isinstance(current, sqlite3.DatabaseError) and _looks_like_sqlite_corruption(
+            str(current)
+        ):
+            return tr(DATABASE_CORRUPT.removeprefix(_PREFIX), locale)
         if isinstance(current, (ModelAuthenticationError, ModelPermissionDeniedError)) or getattr(
             current, "status_code", None
         ) in (401, 403):
@@ -279,7 +357,7 @@ def format_stream_error(exc: BaseException | str, locale: str | Locale = "en") -
     inner = unwrap_model_retry_message(message)
     classified = classify_stream_error_message(inner)
     if classified is not None and classified != MODEL_CALL_FAILED:
-        return tr(classified.removeprefix(_PREFIX), locale)
+        return _localized_classified(classified, inner, locale)
     if _looks_like_send_file_tool_error(message) or _looks_like_send_file_tool_error(inner):
         return message if _looks_like_send_file_tool_error(message) else inner
     if inner:

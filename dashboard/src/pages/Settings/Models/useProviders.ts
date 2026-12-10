@@ -31,11 +31,29 @@ export interface ProviderModel {
   group_ids?: string[];
 }
 
+type ModelFlags = Pick<ProviderModel, "id" | "embedding" | "task">;
+
+/** Keep provider catalog inference in sync with providers/model_flags.py. */
+export function isRerankModel(model: ModelFlags): boolean {
+  return (
+    model.task?.trim().toLowerCase() === "rerank" ||
+    model.id.toLowerCase().includes("rerank")
+  );
+}
+
 export function isEmbeddingModel(
-  model: Pick<ProviderModel, "embedding" | "task"> | undefined,
+  model: ModelFlags | undefined,
+  embeddingService = false,
 ): boolean {
-  if (!model) return false;
-  return model.embedding === true || model.task === "embedding";
+  if (!model || isRerankModel(model)) return false;
+  return (
+    embeddingService ||
+    model.embedding === true ||
+    model.task?.trim().toLowerCase() === "embedding" ||
+    ["embed", "bge-", "e5-", "gte-"].some((hint) =>
+      model.id.toLowerCase().includes(hint),
+    )
+  );
 }
 
 export interface ProviderPresetModel {
@@ -77,9 +95,13 @@ export interface ProviderPreset {
 export interface ProviderRow {
   id: number;
   name: string;
+  /** Optional UI display label stored in extra_json; falls back to name. */
+  display_name?: string | null;
   kind: string;
   base_url: string | null;
   api_key: string | null;
+  /** True when a credential is stored. The value itself is not returned. */
+  api_key_set?: boolean;
   models: ProviderModel[];
   note: string | null;
   enabled: boolean;
@@ -91,6 +113,22 @@ export interface ProviderRow {
   purpose?: "chat" | "embedding";
   /** Set when the provider was saved as a named integration such as Magpie. */
   integration?: string;
+}
+
+/** User-facing provider label: editable display_name when set, else immutable name. */
+export function providerDisplayName(
+  provider: Pick<ProviderRow, "name" | "display_name">,
+): string {
+  const custom = (provider.display_name ?? "").trim();
+  return custom || provider.name;
+}
+
+/** True when the provider has a stored credential or a local placeholder key. */
+export function providerHasCredential(provider: {
+  api_key?: string | null;
+  api_key_set?: boolean;
+}): boolean {
+  return Boolean(provider.api_key_set || provider.api_key);
 }
 
 /** True when this provider belongs on the embedding Models tab. */
@@ -130,11 +168,10 @@ export function useProviders(): UseProvidersResult {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const hasLoadedRef = useRef(false);
-  const fetchingRef = useRef(false);
+  const latestFetch = useRef(0);
 
   const fetchAll = useCallback(async () => {
-    if (fetchingRef.current) return;
-    fetchingRef.current = true;
+    const fetchId = ++latestFetch.current;
     // Only show full-page loading on first load so open config modals
     // are not unmounted by subsequent refreshes.
     if (!hasLoadedRef.current) setLoading(true);
@@ -146,6 +183,7 @@ export function useProviders(): UseProvidersResult {
         providerApi.listResolvedModels(),
         preferencesApi.get(),
       ]);
+      if (fetchId !== latestFetch.current) return;
       const rows =
         settled[0].status === "fulfilled" && Array.isArray(settled[0].value)
           ? settled[0].value
@@ -190,14 +228,16 @@ export function useProviders(): UseProvidersResult {
       );
       setModelReasoning(preferences?.model_reasoning || {});
     } catch (err) {
+      if (fetchId !== latestFetch.current) return;
       const msg =
         err instanceof Error ? err.message : t("models.loadProvidersFailed");
       console.error("Failed to load providers:", err);
       setError(msg);
     } finally {
-      fetchingRef.current = false;
-      hasLoadedRef.current = true;
-      setLoading(false);
+      if (fetchId === latestFetch.current) {
+        hasLoadedRef.current = true;
+        setLoading(false);
+      }
     }
   }, [t]);
 

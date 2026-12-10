@@ -8,17 +8,11 @@ import {
   splitAssistantTurn,
   toAnswerOnlyMessage,
   turnUsedBrowserTool,
-  turnUsedFileTool,
 } from "../utils/messageContent";
 import { layoutAssistantTurnHitl } from "../utils/layoutAssistantTurnHitl";
 import { useCollapseThinking } from "../hooks/useCollapseThinking";
 import { isTeamAgent } from "../../../utils/teamAgent";
 import { useAgent } from "../../../context/AgentContext";
-import { TodoProgressPanel } from "../../../components/TodoProgressPanel";
-import {
-  collectWriteTodosFromMessages,
-  isWriteTodosToolName,
-} from "../../../utils/parseWriteTodos";
 import MessageBubble from "./MessageBubble";
 import { ToolMediaStrip } from "./ToolMediaStrip";
 import {
@@ -61,6 +55,8 @@ interface AssistantTurnViewProps {
   shellCommandDisabled?: boolean;
   shellCommandDisabledTitle?: string;
   compactProcess?: boolean;
+  /** Public transcripts hide read-aloud. It calls the signed-in voice API. */
+  readAloud?: boolean;
 }
 
 function hasProcessContent(
@@ -83,6 +79,7 @@ function TurnErrorBubbles({
   onRunShellCommand,
   shellCommandDisabled,
   shellCommandDisabledTitle,
+  readAloud = true,
 }: {
   messages: ChatMessage[] | undefined;
   agentId?: string | null;
@@ -96,6 +93,7 @@ function TurnErrorBubbles({
   onRunShellCommand?: (code: string) => void;
   shellCommandDisabled?: boolean;
   shellCommandDisabledTitle?: string;
+  readAloud?: boolean;
 }) {
   if (!messages?.length) return null;
   return (
@@ -116,6 +114,7 @@ function TurnErrorBubbles({
             onRunShellCommand={onRunShellCommand}
             shellCommandDisabled={shellCommandDisabled}
             shellCommandDisabledTitle={shellCommandDisabledTitle}
+            readAloud={readAloud}
           />
         </div>
       ))}
@@ -156,6 +155,7 @@ export default function AssistantTurnView({
   shellCommandDisabled,
   shellCommandDisabledTitle,
   compactProcess = false,
+  readAloud = true,
 }: AssistantTurnViewProps) {
   const { t } = useTranslation();
   const { activeAgentId, activeAgent } = useAgent();
@@ -216,22 +216,21 @@ export default function AssistantTurnView({
 
   const usedBrowser = turnUsedBrowserTool(fullSplit);
   const showOpenBrowser = usedBrowser && !!onOpenBrowser;
-  const usedFileTool = turnUsedFileTool(fullSplit);
-  const showEditFile = usedFileTool && !!onEditFile;
+  // The change card mounts whenever the dock handler exists — turns whose
+  // files were written by a subagent are invisible to the client-side tool
+  // scan, and only the server summary knows about them. The card itself
+  // renders nothing when neither source has files. Turn *visibility* keeps
+  // the cheap client gate so empty placeholder turns stay unrendered.
+  const showEditFile = !!onEditFile;
+  // The card alone makes a turn visible: server-only file changes
+  // (subagent writes) must keep an otherwise quiet turn rendered, and a
+  // streaming write-tool turn stays visible in compact-process mode.
+  // Empty placeholders collapse via the .turnInset:empty rule.
+  const editFileVisible = showEditFile;
   const hasToolMedia =
     toolMedia.images.length > 0 ||
     toolMedia.videos.length > 0 ||
     toolMedia.files.length > 0;
-
-  const todoItems = useMemo(
-    () => collectWriteTodosFromMessages(messages),
-    [messages],
-  );
-  const todoStreaming =
-    turnStreaming &&
-    messages.some(
-      (m) => m.status === "streaming" && isWriteTodosToolName(m.toolData?.name),
-    );
 
   // A decision stamp often lands before the first tool. Showing it on its
   // own, then folding it in, flashes a one-line row. Hold that row until the
@@ -254,19 +253,8 @@ export default function AssistantTurnView({
     turnHasProcessSummary(trailingSplit, { deferLoneDecision });
   const anyProcessShown = firstProcessSegmentIdx >= 0 || showTrailingProcess;
 
-  const todoPanel =
-    todoItems.length > 0 ? (
-      <TodoProgressPanel
-        items={todoItems}
-        isStreaming={todoStreaming}
-        followingProcessSummary={anyProcessShown}
-      />
-    ) : null;
-  const todoAtTop = todoPanel && !anyProcessShown ? todoPanel : null;
-
   const isWrapupTurn = messages.some((item) => item.teamWrapup);
   const hasVisibleTurn =
-    Boolean(todoAtTop) ||
     anyProcessShown ||
     segmentProcess.some(
       ({ split }) =>
@@ -278,7 +266,7 @@ export default function AssistantTurnView({
     hasToolMedia ||
     knowledgeCitations.length > 0 ||
     showOpenBrowser ||
-    showEditFile;
+    editFileVisible;
   // A decision-only placeholder has no row yet. Rendering an empty turn
   // would shift the layout before the avatar and the first status settle.
   if (!hasVisibleTurn) return null;
@@ -295,9 +283,6 @@ export default function AssistantTurnView({
             agentId={speakerAgentId}
             showAvatar={firstSummaryIdx < 0 && trailingHasSummary}
           />
-          {todoPanel && firstProcessSegmentIdx < 0 ? (
-            <div className={styles.turnInset}>{todoPanel}</div>
-          ) : null}
         </>
       ) : null}
       {hasToolMedia && (
@@ -326,6 +311,7 @@ export default function AssistantTurnView({
             onRunShellCommand={onRunShellCommand}
             shellCommandDisabled={shellCommandDisabled}
             shellCommandDisabledTitle={shellCommandDisabledTitle}
+            readAloud={readAloud}
           />
         </div>
       ) : null}
@@ -346,6 +332,7 @@ export default function AssistantTurnView({
         onRunShellCommand={onRunShellCommand}
         shellCommandDisabled={shellCommandDisabled}
         shellCommandDisabledTitle={shellCommandDisabledTitle}
+        readAloud={readAloud}
       />
       {knowledgeCitations.length > 0 ? (
         <div className={styles.turnInset}>
@@ -382,8 +369,11 @@ export default function AssistantTurnView({
         <div className={styles.turnInset}>
           <TurnFileChangeCard
             messages={messages}
-            agentId={speakerAgentId}
+            // Team dispatch writes into the room host workspace, so open I/O
+            // with the host id — not the speaking member.
+            agentId={agentId}
             streaming={turnStreaming}
+            isLatestTurn={afterLatestUser}
             onOpenList={onEditFile}
           />
         </div>
@@ -393,7 +383,6 @@ export default function AssistantTurnView({
 
   return (
     <div className={styles.assistantTurn}>
-      {todoAtTop ? <div className={styles.turnInset}>{todoAtTop}</div> : null}
       {segmentProcess.map(({ split, hitl }, idx) => {
         const showProcess =
           !compactProcess && hasProcessContent(split, deferLoneDecision);
@@ -415,9 +404,6 @@ export default function AssistantTurnView({
                   agentId={speakerAgentId}
                   showAvatar={idx === firstSummaryIdx}
                 />
-                {todoPanel && idx === firstProcessSegmentIdx ? (
-                  <div className={styles.turnInset}>{todoPanel}</div>
-                ) : null}
               </>
             ) : null}
             {split.answerMessage ? (
@@ -436,6 +422,7 @@ export default function AssistantTurnView({
                   onRunShellCommand={onRunShellCommand}
                   shellCommandDisabled={shellCommandDisabled}
                   shellCommandDisabledTitle={shellCommandDisabledTitle}
+                  readAloud={readAloud}
                 />
               </div>
             ) : null}
@@ -452,12 +439,14 @@ export default function AssistantTurnView({
               onRunShellCommand={onRunShellCommand}
               shellCommandDisabled={shellCommandDisabled}
               shellCommandDisabledTitle={shellCommandDisabledTitle}
+              readAloud={readAloud}
             />
             <MessageBubble
               message={hitl}
               agentId={agentId}
               onHitlDecision={onHitlDecision}
               groupPosition="only"
+              readAloud={readAloud}
             />
           </div>
         );

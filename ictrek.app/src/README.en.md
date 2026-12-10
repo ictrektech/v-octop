@@ -1,6 +1,6 @@
 # v-Octop
 
-During upgrades, keep app storage and select `amd-cpu` for `amd` or `arm-cpu` for `arm`. Supply the new `profiles` explicitly when using the VOS API. Select the matching old Profile on rollback. Application APIs stay the same.
+During upgrades, keep app storage and select `amd-cpu` for `amd` or `arm-cpu` for `arm`. Supply the new `profiles` explicitly when using the VOS API. Select the matching old Profile on rollback.
 
 An Octop-based VOS AI assistant with separate experts, conversations, memory, databases and workspaces for each user.
 
@@ -14,7 +14,9 @@ Find HybRAG under Connectors → Enabled connectors. The running gateway restore
 
 Each VOS subject has a separate Linux account, mount/PID namespace, Octop process and persistent home. Platform tokens remain in gateway memory. Networking is shared with the app container, and downstream services enforce user permissions.
 
-With the Octop 1.0.3b6 base, open Experts → Expert Market to install templates, and use a shared expert to open a shared conversation. In Knowledge Bases, use the document or folder action menu to move it. For a custom MCP server that requires a preregistered OAuth application, open the expert’s Connectors → Custom MCP and enter the client credentials supplied by that server. Open [API reference](/app/com.ictrek.v-octop/api/docs) after signing in to inspect the live routes and schemas.
+This release merges Octop 1.0.3b11. Open Personalization → Memory → Memory tree to expand saved topics. In a knowledge base, open its graph to filter entities and see build progress. Expand task progress above the chat composer, or select an accessible knowledge base when editing a scheduled task. After signing in, open Connectors → API Reference and look under Memory, Knowledge and Cron.
+
+To install an expert template, open Experts → Expert Market to install templates, and use a shared expert to open a shared conversation. In Knowledge Bases, use the document or folder action menu to move it. For a custom MCP server that requires a preregistered OAuth application, open the expert’s Connectors → Custom MCP and enter the client credentials supplied by that server. Open [API reference](/app/com.ictrek.v-octop/api/docs) after signing in to inspect the live routes and schemas.
 
 ## MCPHub
 

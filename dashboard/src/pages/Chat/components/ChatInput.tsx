@@ -6,6 +6,7 @@ import {
   useMemo,
   forwardRef,
   useImperativeHandle,
+  type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { App } from "antd";
@@ -21,6 +22,7 @@ import { useSlashCommands } from "../../../hooks/useSlashCommands";
 import SlashCommandMenu from "./SlashCommandMenu";
 import { textAssistApi } from "../../../api/modules/textAssist";
 import type { ChatAttachment } from "../hooks/useChat";
+import type { AcpSessionMode } from "../../../api/modules/acp";
 import type { ResolvedModel } from "../../../api/types";
 import type { KnowledgeBase } from "../../../api/modules/knowledgeBases";
 import type { SkillSpec } from "../../Agent/Skills/useSkills";
@@ -112,6 +114,9 @@ interface ChatInputProps {
   ) => void;
   conversationMode?: "ask" | "plan" | "craft";
   onConversationModeChange?: (mode: "ask" | "plan" | "craft") => void;
+  sessionModes?: AcpSessionMode[];
+  sessionMode?: string;
+  onSessionModeChange?: (modeId: string) => void;
   hitlPolicy?: HitlSessionPolicy;
   onHitlPolicyChange?: (policy: HitlSessionPolicy) => void;
   /** Shared conversation: model, reasoning, mode, and approval stay with the owner. */
@@ -120,6 +125,8 @@ interface ChatInputProps {
     mcp_server_name: string;
     label: string;
     kind: string;
+    avatar_icon?: string | null;
+    avatar_url?: string | null;
   }[];
   selectedConnectors?: string[];
   onConnectorsChange?: (names: string[]) => void;
@@ -144,6 +151,10 @@ interface ChatInputProps {
   decisionSaved?: number;
   /** Managed experts hide model, connectors, knowledge, and expert pickers. */
   managed?: boolean;
+  /** Quiet controls sitting on the top edge of the composer. */
+  leading?: ReactNode;
+  /** Task card docked right above the input box. */
+  taskDock?: ReactNode;
 }
 
 const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
@@ -178,6 +189,9 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       onReasoningChange,
       conversationMode = "craft",
       onConversationModeChange,
+      sessionModes,
+      sessionMode,
+      onSessionModeChange,
       hitlPolicy,
       onHitlPolicyChange,
       lockThreadSettings = false,
@@ -200,6 +214,8 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       defaultModel,
       contextUsedTokens = null,
       contextMaxTokens = 128_000,
+      leading = null,
+      taskDock = null,
       decisionSaved = 0,
       managed = false,
     },
@@ -470,7 +486,10 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     }, [text, agentId, threadId]);
     const submitRef = useRef<() => void>(() => {});
 
-    const MIN_TEXTAREA_HEIGHT = isMobile ? 42 : 78;
+    // One text line is 14px * 1.6. Desktop floor is two lines under the old
+    // 78px box (34px still fits one line plus the 4px vertical padding).
+    // The script, not CSS min-height, sets the live box.
+    const MIN_TEXTAREA_HEIGHT = isMobile ? 42 : 34;
 
     const {
       slashMenuOpen,
@@ -504,7 +523,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       locale: i18n.language,
       availableSkills,
       availableConnectors,
-      availableExperts: managed ? [] : availableExperts,
+      availableExperts,
       availableSubagents,
       agentId,
       selectedConnectors,
@@ -515,6 +534,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       isStreaming,
       onSubmitRef: submitRef,
       enterToSend: !isMobile,
+      slashMenuEnabled: !managed,
     });
 
     const skillTokenRefs = useMemo<SkillTokenRef[]>(
@@ -871,6 +891,12 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         onDragOver={handleDragOver}
         onDrop={handleDrop}
       >
+        {leading ? (
+          <div className={styles.composerLeading}>{leading}</div>
+        ) : null}
+        {taskDock ? (
+          <div className={styles.composerTaskDock}>{taskDock}</div>
+        ) : null}
         <div className={styles.inputWrapper}>
           {showDrop && (
             <div className={styles.dropOverlay} data-testid="chat-drop-overlay">
@@ -961,6 +987,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             <MentionPickerMenu
               items={mentionItems}
               query={mentionQuery}
+              connectors={availableConnectors}
               agents={mentionAgents}
               subagents={availableSubagents}
               filesLoading={filesLoading}
@@ -1034,6 +1061,9 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             onReasoningChange={onReasoningChange}
             conversationMode={conversationMode}
             onConversationModeChange={onConversationModeChange}
+            sessionModes={sessionModes}
+            sessionMode={sessionMode}
+            onSessionModeChange={onSessionModeChange}
             hitlPolicy={hitlPolicy}
             onHitlPolicyChange={onHitlPolicyChange}
             lockThreadSettings={lockThreadSettings}
@@ -1046,11 +1076,9 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             onKnowledgeBaseIdsChange={onKnowledgeBaseIdsChange}
             availableSkills={availableSkills}
             onInsertSkillCommand={insertSkillCommand}
-            availableExperts={
-              managed
-                ? []
-                : availableExperts.filter((a) => a.agent_id !== agentId)
-            }
+            availableExperts={availableExperts.filter(
+              (a) => a.agent_id !== agentId,
+            )}
             onInsertExpertMention={insertExpertMention}
             availableSubagents={availableSubagents}
             onInsertSubagentMention={insertSubagentMention}

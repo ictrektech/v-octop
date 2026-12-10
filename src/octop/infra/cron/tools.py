@@ -7,15 +7,16 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 from langchain_core.tools import StructuredTool
 from langgraph.config import get_config
-from pydantic import Field
+from pydantic import BeforeValidator, Field
 
 from octop.infra.cron.manager import CronCreateSpec
 from octop.infra.cron.session_target import thread_target_key
 from octop.infra.cron.task_type import (
     CRON_NAME_MAX_LEN,
+    CRON_SCRIPT_MAX_LEN,
+    DEFAULT_CRON_TASK_TYPE,
+    normalize_cron_task,
     require_cron_name,
-    require_cron_prompt,
-    require_cron_task_type,
 )
 from octop.infra.gateway.threads import ThreadRegistry
 from octop.infra.utils.ulid import new_cron_id
@@ -32,11 +33,35 @@ _TRIGGER_HELP = (
     "The mail source runs message +watch in the background; never poll mail with the LLM."
 )
 
+_SCRIPT_HELP = (
+    "For task_type=script, pass real strings and never null. "
+    "script_lang is python, bash, or powershell; omit it to use python. "
+    "Inline: script_source=inline, put the source in prompt "
+    f"(at most {CRON_SCRIPT_MAX_LEN} characters), and omit script_path. "
+    "Workspace file: script_source=file, script_path is relative to the expert workspace "
+    "(no leading slash, no '..'; python .py, bash .sh, powershell .ps1), "
+    "and set prompt to that same path. "
+    "Example: task_type=script, script_lang=python, script_source=inline, "
+    "prompt=\"print('helloworld')\", trigger=interval:600. "
+    "Requires an expert backend that supports command execution "
+    "(local_shell, docker, opensandbox, or cubesandbox); pure storage backends cannot run scripts. "
+    "Stdout is posted to the conversation, and empty stdout still succeeds. "
+    "A non-zero exit fails the job. Timeout is 120 seconds. "
+    "A missing interpreter fails that run. allow_all does not apply."
+)
+
 _TASK_TYPE_HELP = (
     "Delivery mode. Default 'text'. "
     "Use 'text' when the user wants a fixed reminder/notification — prompt is pushed verbatim "
     "(e.g. drink water, stand-up, daily greeting). "
-    "Use 'agent' only when each run must query, analyze, or summarize fresh data."
+    "Use 'agent' only when each run must query, analyze, or summarize fresh data. "
+    "Set allow_all=true on an agent job to skip tool approval for that run only; "
+    "it does not change the conversation's saved approval setting, and a saved "
+    "conversation bypass does not apply to the run. "
+    "Native experts then allow every tool except questions. "
+    "Managed experts use that runner's unattended mode, or YOLO when it has none. "
+    "Use 'script' to run code instead of asking the model. "
+    f"{_SCRIPT_HELP}"
 )
 
 _SESSION_TARGET_HELP = (
@@ -54,7 +79,10 @@ _CRONJOB_CREATE_DESC = (
     "Examples: 'remind me to drink water at 14:00 daily' → "
     "name='Daily water reminder', task_type=text, prompt='Time to drink water', session_target=latest; "
     "'summarize my inbox every morning into this chat' → "
-    "name='Morning inbox summary', task_type=agent, session_target=history. "
+    "name='Morning inbox summary', task_type=agent, session_target=history; "
+    "'print helloworld every 10 minutes' → "
+    "name='Hello', task_type=script, script_lang=python, script_source=inline, "
+    "prompt=\"print('helloworld')\", trigger=interval:600. "
     f"trigger: {_TRIGGER_HELP}"
 )
 
@@ -121,12 +149,95 @@ def _stored_session_key(
     return thread_target_key(pinned)
 
 
+def _coerce_script_source(value: object) -> str:
+    """Turn a missing source into an inline script."""
+    if not isinstance(value, str):
+        return "inline"
+    text = value.strip().lower()
+    if text in {"", "null", "none"}:
+        return "inline"
+    return text
+
+
+def _coerce_script_lang(value: object) -> str:
+    """Turn a missing language into Python so a script job can still be created."""
+    if not isinstance(value, str):
+        return "python"
+    text = value.strip().lower()
+    if text in {"", "null", "none"}:
+        return "python"
+    return text
+
+
 def _ok(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2)
 
 
 def _err(exc: Exception) -> str:
     return json.dumps({"error": str(exc)}, ensure_ascii=False)
+
+
+def _resolve_mcp_servers(
+    mgr: CronManager,
+    user_id: int,
+    names: list[str] | None,
+) -> list[str]:
+    """Resolve connector names mentioned in chat to persisted MCP server names."""
+    requested = [str(name).strip() for name in names or [] if str(name).strip()]
+    if not requested:
+        return []
+
+    from octop.config import OctopConfig  # noqa: PLC0415
+    from octop.infra.connectors.service import ConnectorService  # noqa: PLC0415
+
+    svc = ConnectorService(
+        repo=mgr._repos.connector_repo,
+        secret_repo=mgr._repos.secret_repo,
+        settings_repo=mgr._repos.settings_repo,
+        config=OctopConfig(),
+    )
+    items = [
+        item
+        for item in svc.list_instances_for_api(user_id)
+        if item.get("status") == "active"
+        and item.get("has_credentials")
+        and item.get("usable") is not False
+    ]
+    resolved: list[str] = []
+    for requested_name in requested:
+        exact = next(
+            (item for item in items if str(item.get("mcp_server_name") or "") == requested_name),
+            None,
+        )
+        if exact is not None:
+            exact_name = str(exact["mcp_server_name"])
+            if exact_name not in resolved:
+                resolved.append(exact_name)
+            continue
+
+        wanted = requested_name.casefold()
+        matches = [
+            item
+            for item in items
+            if wanted
+            in {
+                str(item.get("display_name") or "").strip().casefold(),
+                str(item.get("kind") or "").strip().casefold(),
+                str(item.get("mcp_server_name") or "").strip().casefold(),
+            }
+        ]
+        if len(matches) > 1:
+            choices = ", ".join(
+                str(item.get("display_name") or item.get("mcp_server_name") or "")
+                for item in matches
+            )
+            raise ValueError(f"connector {requested_name!r} is ambiguous: {choices}")
+        if not matches:
+            raise ValueError(f"connector {requested_name!r} is not available")
+        resolved_name = str(matches[0]["mcp_server_name"])
+        if resolved_name not in resolved:
+            resolved.append(resolved_name)
+    return resolved
 
 
 def build_cronjob_tools(cron_manager: CronManager) -> list[StructuredTool]:
@@ -161,7 +272,9 @@ def build_cronjob_tools(cron_manager: CronManager) -> list[StructuredTool]:
             Field(
                 description=(
                     "For task_type=text: the exact message to push. "
-                    "For task_type=agent: the instruction sent to the agent each run."
+                    "For task_type=agent: the instruction sent to the agent each run. "
+                    "For task_type=script and script_source=inline: the script source. "
+                    "For script_source=file: the same workspace-relative path as script_path."
                 ),
             ),
         ],
@@ -201,20 +314,80 @@ def build_cronjob_tools(cron_manager: CronManager) -> list[StructuredTool]:
         task_type: Annotated[
             str,
             Field(description=_TASK_TYPE_HELP),
-        ] = "text",
+        ] = DEFAULT_CRON_TASK_TYPE,
+        mcp_servers: Annotated[
+            list[str] | None,
+            Field(
+                description=(
+                    "Optional connectors to use on every run. Pass the exact MCP server "
+                    "name when known, or the connector display name/type such as 'github'; "
+                    "the server resolves it to the user's active connector."
+                )
+            ),
+        ] = None,
+        allow_all: Annotated[
+            bool,
+            Field(
+                description=(
+                    "Agent jobs only. Skip tool approval for each run of this job. "
+                    "Does not change the conversation's saved approval setting."
+                )
+            ),
+        ] = False,
+        script_lang: Annotated[
+            str,
+            BeforeValidator(_coerce_script_lang),
+            Field(
+                description=(
+                    "Required string for a script: python, bash, or powershell. "
+                    "Use python for print() or a .py file. Never null."
+                )
+            ),
+        ] = "python",
+        script_source: Annotated[
+            str,
+            BeforeValidator(_coerce_script_source),
+            Field(
+                description=(
+                    "inline or file. Use inline and put the source in prompt. "
+                    "Use file only when script_path is an existing workspace-relative script."
+                )
+            ),
+        ] = "inline",
+        script_path: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Omit for an inline script. For script_source=file, a workspace-relative "
+                    "path such as scripts/nightly.py. No absolute path and no '..'."
+                )
+            ),
+        ] = None,
     ) -> str:
         try:
             agent_id, user_id, channel_key = _tool_ctx()
             _require_agent_owner(mgr, agent_id, user_id)
             cron_id = new_cron_id()
-            cleaned_prompt = require_cron_prompt(prompt)
+            task = normalize_cron_task(
+                task_type=task_type,
+                prompt=prompt,
+                allow_all=allow_all,
+                script_lang=script_lang,
+                script_source=script_source,
+                script_path=script_path,
+            )
+            selected_mcp_servers = (
+                _resolve_mcp_servers(mgr, user_id, mcp_servers)
+                if task.task_type != "script"
+                else []
+            )
             spec = CronCreateSpec(
                 cron_id=cron_id,
                 agent_id=agent_id,
                 user_id=user_id,
-                name=require_cron_name(name, prompt=cleaned_prompt, cron_id=cron_id),
+                name=require_cron_name(name, prompt=task.prompt, cron_id=cron_id),
                 trigger=trigger,
-                prompt=cleaned_prompt,
+                prompt=task.prompt,
                 fresh_thread=fresh_thread,
                 session_key=_stored_session_key(
                     channel_session_key=channel_key,
@@ -223,7 +396,12 @@ def build_cronjob_tools(cron_manager: CronManager) -> list[StructuredTool]:
                     thread_id=thread_id,
                 ),
                 enabled=enabled,
-                task_type=require_cron_task_type(task_type),
+                task_type=task.task_type,
+                mcp_servers=selected_mcp_servers,
+                allow_all=task.allow_all,
+                script_lang=task.script_lang,
+                script_source=task.script_source,
+                script_path=task.script_path,
             )
             row = await mgr.create(spec)
             return _ok(row.to_public_dict())
@@ -249,11 +427,29 @@ def build_cronjob_tools(cron_manager: CronManager) -> list[StructuredTool]:
         ] = None,
         enabled: bool | None = None,
         task_type: Annotated[str | None, Field(description=_TASK_TYPE_HELP)] = None,
+        mcp_servers: Annotated[
+            list[str] | None,
+            Field(
+                description="Replace the connectors used by this job; names resolve like create."
+            ),
+        ] = None,
+        allow_all: Annotated[
+            bool | None,
+            Field(description="Agent jobs only. Skip tool approval for each run."),
+        ] = None,
+        script_lang: Annotated[
+            str | None, Field(description="python, bash, or powershell.")
+        ] = None,
+        script_source: Annotated[str | None, Field(description="inline or file.")] = None,
+        script_path: Annotated[
+            str | None,
+            Field(description="Workspace-relative path when script_source=file."),
+        ] = None,
     ) -> str:
         try:
             agent_id, user_id, channel_key = _tool_ctx()
             existing = _get_owned(mgr, cron_id, agent_id, user_id)
-            cleaned_prompt = require_cron_prompt(prompt) if prompt is not None else None
+            cleaned_prompt = prompt
             stored_session: str | None = None
             if fresh_thread or session_target is not None or (thread_id or "").strip():
                 stored_session = _stored_session_key(
@@ -263,6 +459,9 @@ def build_cronjob_tools(cron_manager: CronManager) -> list[StructuredTool]:
                     or ("history" if (thread_id or "").strip() else "latest"),
                     thread_id=thread_id,
                 )
+            selected_mcp_servers = (
+                _resolve_mcp_servers(mgr, user_id, mcp_servers) if mcp_servers is not None else None
+            )
             row = await mgr.update(
                 cron_id,
                 name=(
@@ -279,7 +478,16 @@ def build_cronjob_tools(cron_manager: CronManager) -> list[StructuredTool]:
                 session_key=stored_session,
                 fresh_thread=fresh_thread,
                 enabled=int(enabled) if enabled is not None else None,
-                task_type=require_cron_task_type(task_type) if task_type is not None else None,
+                task_type=task_type,
+                **(
+                    {"mcp_servers": selected_mcp_servers}
+                    if selected_mcp_servers is not None
+                    else {}
+                ),
+                **({"allow_all": allow_all} if allow_all is not None else {}),
+                **({"script_lang": script_lang} if script_lang is not None else {}),
+                **({"script_source": script_source} if script_source is not None else {}),
+                **({"script_path": script_path} if script_path is not None else {}),
             )
             return _ok(row.to_public_dict())
         except Exception as exc:

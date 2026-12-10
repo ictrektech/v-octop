@@ -9,13 +9,13 @@ import { message } from "@/utils/antdMessage";
 import { Download, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { request } from "../../../../../api/request";
-import { enrichWizardModel } from "../../wizardModelMeta";
+import { enrichWizardModel, inferInputModalities } from "../../wizardModelMeta";
 import type {
   ProviderModel,
   ProviderPreset,
   ProviderRow,
 } from "../../useProviders";
-import { isEmbeddingModel } from "../../useProviders";
+import { isEmbeddingModel, isRerankModel } from "../../useProviders";
 import { CodexOAuthConnect } from "../CodexOAuthConnect";
 import { fetchProviderModels, testProviderDraft } from "../../providerApi";
 import {
@@ -41,6 +41,7 @@ interface PresetProviderModalProps {
 
 interface PresetForm {
   name: string;
+  display_name?: string;
   base_url: string;
   api_key?: string;
   kind: string;
@@ -98,7 +99,7 @@ export function PresetProviderModal({
   );
 
   useEffect(() => {
-    if (open) {
+    if (open && !isCodexOAuth) {
       const baseModels: ProviderModel[] = preset.models.map((m) => {
         const meta = enrichWizardModel(m, t);
         const ctx =
@@ -113,7 +114,9 @@ export function PresetProviderModal({
         if (meta.reasoning) entry.reasoning = true;
         if (ctx) entry.context_window = ctx;
         if (meta.max_tokens) entry.max_tokens = meta.max_tokens;
-        if (embeddingLane || m.embedding || m.task === "embedding") {
+        if (isRerankModel(m)) {
+          entry.task = "rerank";
+        } else if (isEmbeddingModel(m, embeddingLane)) {
           entry.embedding = true;
           entry.task = "embedding";
         }
@@ -131,7 +134,7 @@ export function PresetProviderModal({
           : {}),
       });
     }
-  }, [open, preset, form, t, embeddingLane, isMagpie]);
+  }, [open, preset, form, t, embeddingLane, isMagpie, isCodexOAuth]);
 
   useEffect(() => {
     if (!open || !isMagpie) return;
@@ -172,12 +175,9 @@ export function PresetProviderModal({
         );
         return;
       }
-      const fetched = (result.models ?? []).filter((m) => {
-        if (!embeddingLane) return true;
-        const id = m.id.toLowerCase();
-        if (id.includes("rerank")) return false;
-        return /embed|bge-|e5-|gte-/.test(id);
-      });
+      const fetched = (result.models ?? []).filter(
+        (m) => !embeddingLane || isEmbeddingModel(m),
+      );
       if (fetched.length === 0) {
         message.info(
           embeddingLane
@@ -195,7 +195,9 @@ export function PresetProviderModal({
             id: m.id,
             name: m.name || m.id,
             enabled: false,
-            input: ["text"],
+            input: embeddingLane
+              ? ["text"]
+              : inferInputModalities(m.id, m.input),
             thinking: null,
             ...(embeddingLane
               ? { embedding: true as const, task: "embedding" as const }
@@ -271,7 +273,9 @@ export function PresetProviderModal({
         } else {
           message.success(
             t("models.testSuccess", {
-              name: values.name,
+              name:
+                (values.display_name as string | undefined)?.trim() ||
+                values.name,
               time: result.latency_ms ?? 0,
             }),
           );
@@ -303,21 +307,16 @@ export function PresetProviderModal({
       }
       setSaving(true);
 
-      const models = embeddingLane
-        ? draftModels.map((m) => ({
-            ...m,
-            embedding: true,
-            task: "embedding",
-          }))
-        : draftModels;
       await request<ProviderRow>("/admin/providers", {
         method: "POST",
         body: JSON.stringify({
           name: values.name.trim(),
+          display_name:
+            (values.display_name as string | undefined)?.trim() || null,
           kind: preset.protocol,
           base_url: values.base_url?.trim() || null,
           api_key: values.api_key?.trim() || null,
-          models,
+          models: draftModels,
           purpose: embeddingLane ? "embedding" : "chat",
           ...(isMagpie ? { extra_json: magpieIntegrationExtra() } : {}),
           ...(preset.protocol === "openai" && !embeddingLane
@@ -325,12 +324,15 @@ export function PresetProviderModal({
             : {}),
         }),
       });
+      const shownName =
+        (values.display_name as string | undefined)?.trim() ||
+        values.name.trim();
       message.success(
         embeddingLane
           ? t("models.embeddingProviderCreated", {
-              name: values.name.trim(),
+              name: shownName,
             })
-          : t("models.providerCreatedSimple", { name: values.name.trim() }),
+          : t("models.providerCreatedSimple", { name: shownName }),
       );
       await onSaved();
       onClose();
@@ -401,6 +403,14 @@ export function PresetProviderModal({
               rules={[{ required: true }]}
             >
               <Input placeholder={preset.name} />
+            </Form.Item>
+
+            <Form.Item
+              name="display_name"
+              label={t("models.displayNameLabel")}
+              extra={t("models.displayNameHint", { name: preset.name })}
+            >
+              <Input placeholder={preset.name} maxLength={100} allowClear />
             </Form.Item>
 
             <Form.Item name="kind" label={t("models.kindLabel")}>

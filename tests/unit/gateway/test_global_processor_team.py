@@ -16,6 +16,7 @@ from octop.infra.db.migrate import run_migrations
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.sessions import SessionRepo
+from octop.infra.db.repos.thread_messages import ThreadMessageRepo
 from octop.infra.db.repos.threads import ThreadRepo
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.gateway.process.processor import GlobalProcessor
@@ -75,7 +76,7 @@ def processor_env(tmp_path: Path) -> dict[str, object]:
         dispatcher=SlashDispatcher(),
         gateway=gw,
     )
-    return {"processor": processor, "gateway": gw, "parent_sk": parent_sk}
+    return {"processor": processor, "gateway": gw, "parent_sk": parent_sk, "db": db}
 
 
 def test_compose_followup_uses_peer_display_name(processor_env: dict) -> None:
@@ -126,10 +127,10 @@ def test_compose_followup_truncates_long_member_result(processor_env: dict) -> N
         message="survey market",
         user_id=1,
     )
-    huge = "建议采纳此项。" + ("x" * (_FOLLOWUP_RESULT_MAX_CHARS + 200))
+    huge = "HEAD-DROP-" + ("x" * (_FOLLOWUP_RESULT_MAX_CHARS + 200)) + "建议采纳此项。"
     text = processor.compose_followup(msg, result_text=huge, error_text=None)
     assert "建议采纳此项。" in text
-    assert huge not in text
+    assert "HEAD-DROP-" not in text
     assert "…" in text
     assert len(text) < len(huge) + 800
 
@@ -360,6 +361,101 @@ async def test_stream_host_followup_marks_live_and_persists(
 
 
 @pytest.mark.asyncio
+async def test_stream_host_followup_persists_sent_file(
+    processor_env: dict,
+) -> None:
+    import json
+
+    from langchain_core.messages import AIMessage, ToolMessage
+    from octop_harness.request import ChatRequest
+
+    processor = processor_env["processor"]
+    gateway = processor_env["gateway"]
+    processor._agent_repo.create(agent_id="host", user_id=1, name="Host", kind="team")
+    frames: list[dict[str, object]] = []
+
+    async def capture(frame: dict[str, object]) -> None:
+        frames.append(frame)
+
+    gateway.ws_hub.register("conn-host-file", capture)
+    gateway.ws_hub.subscribe("thr_parent", "conn-host-file")
+
+    sent = {
+        "type": "file",
+        "path": "/home/wally/.octop/agents/host/deck.pptx",
+        "filename": "deck.pptx",
+        "source": {
+            "type": "url",
+            "url": "file:///home/wally/.octop/agents/host/deck.pptx",
+            "media_type": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        },
+    }
+
+    async def fake_stream(_agent_id: str, _request: dict[str, object]) -> object:
+        yield {
+            "type": "tool_call_chunk",
+            "id": "call-send",
+            "name": "send_file_to_user",
+            "args": "",
+        }
+        yield {
+            "type": "tool_result",
+            "messages": [
+                {
+                    "tool_call_id": "call-send",
+                    "name": "send_file_to_user",
+                    "content": sent,
+                }
+            ],
+        }
+        yield {"type": "token", "content": "文件已发给你"}
+
+    processor._agent_manager.stream = fake_stream
+    harness = MagicMock()
+    harness.aget_history = AsyncMock(
+        return_value=[
+            ToolMessage(
+                content=json.dumps(
+                    {
+                        "type": "file",
+                        "path": "/home/wally/.octop/agents/host/notes.txt",
+                        "filename": "notes.txt",
+                        "source": {
+                            "type": "url",
+                            "url": "file:///home/wally/.octop/agents/host/notes.txt",
+                            "media_type": "text/plain",
+                        },
+                    }
+                ),
+                tool_call_id="call-old",
+                name="send_file_to_user",
+            ),
+            AIMessage(content="文件已发给你"),
+        ]
+    )
+    processor._agent_manager.get_agent.return_value = harness
+    repo = MagicMock()
+    repo.projection_status.return_value = "ready"
+    repo.append_if_ready = MagicMock(return_value=1)
+    processor.replace_thread_message_repo(repo)
+
+    await processor.teams.stream_host_followup_to_room(
+        ChatRequest(messages="wrap up", thread_id="thr_parent", agent_id="host"),
+        room_thread_id="thr_parent",
+        speaker_id="host",
+    )
+
+    stored = json.loads(repo.append_if_ready.call_args[0][1][0].message_json)
+    attachments = stored["data"]["additional_kwargs"]["outbound_attachments"]
+    assert [item["workspace_path"] for item in attachments] == [
+        "/home/wally/.octop/agents/host/deck.pptx",
+        "/home/wally/.octop/agents/host/notes.txt",
+    ]
+    assert stored["data"]["content"] == "文件已发给你"
+    assert frames
+
+
+@pytest.mark.asyncio
 async def test_stream_host_followup_relays_decision_custom(
     processor_env: dict,
 ) -> None:
@@ -475,12 +571,14 @@ async def test_wrapup_request_marks_decision_followup() -> None:
         source_agent_id="host",
         target_agent_id="agent-research",
         message="查资料",
+        metadata={"session_key": "host:dashboard:1:dm"},
     )
     await inbox._synthesize_reply(msg, "成员正文", None)
     req = seen["req"]
     configurable = getattr(req, "configurable", None)
     assert configurable["octop_decision_followup"] is True
     assert configurable["peer_invoke_mode"] == "async"
+    assert configurable["session_key"] == "host:dashboard:1:dm"
     assert configurable["octop_decision_finished_member"] == "agent-research"
     assert configurable["octop_decision_task"] == "查资料"
     assert seen["room"] == "room-1"
@@ -741,6 +839,115 @@ async def test_prepare_peer_session_creates_callee_thread_without_rebind(
     assert row is not None
     assert row.agent_id == "child"
     assert registry.get_bound_thread_id(str(parent_sk)) == "thr_parent"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("job_id", ["job-1", None])
+async def test_peer_recovers_missing_session_from_source_thread(
+    processor_env: dict, job_id: str | None
+) -> None:
+    from langchain_core.messages import AIMessage
+    from octop_harness.teams.util import PeerCall
+
+    processor = processor_env["processor"]
+    registry = processor_env["gateway"].thread_registry
+    repo = ThreadMessageRepo(processor_env["db"])
+    processor.replace_thread_message_repo(repo)
+    processor._agent_manager.get_agent.return_value = None
+    call = PeerCall(
+        from_agent_id="parent",
+        to_agent_id="child",
+        user_id="1",
+        message="original assignment",
+        source_thread_id="thr_parent",
+        source_session_key=None,
+        job_id=job_id,
+    )
+    prepared = await processor.prepare_peer_session(call)
+    assert prepared.thread_id == "thr_parent~child"
+    kind = "team" if job_id else "peer"
+    assert prepared.session_key == f"child:dashboard:1:{kind}:thr_parent"
+    row = registry.get_thread(prepared.thread_id)
+    assert (row.agent_id, row.user_id, row.session_key) == ("child", 1, prepared.session_key)
+    assert registry.get_bound_thread_id(processor_env["parent_sk"]) == "thr_parent"
+    assert registry.get_bound_thread_id(registry.dashboard_key(agent_id="child", user_id=1)) is None
+
+    await processor.record_peer_turn(
+        call, prepared.thread_id, {"messages": [AIMessage(content="answer", id="reply")]}
+    )
+    assert repo.projection_status(prepared.thread_id) == "ready"
+    member, _ = repo.page(prepared.thread_id, limit=10)
+    assert [json.loads(m.message_json)["data"]["content"] for m in member] == [
+        "original assignment",
+        "answer",
+    ]
+    room, _ = repo.page("thr_parent", limit=10)
+    assert [m.message_id for m in room] == (["reply"] if job_id else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("caller", "uid"), [("parent", 2), ("other", 1)])
+async def test_peer_does_not_borrow_another_callers_session(
+    processor_env: dict, caller: str, uid: int
+) -> None:
+    from langchain_core.messages import AIMessage
+    from octop_harness.teams.util import PeerCall
+
+    processor = processor_env["processor"]
+    repo = ThreadMessageRepo(processor_env["db"])
+    processor.replace_thread_message_repo(repo)
+    processor._agent_manager.get_agent.return_value = None
+    call = PeerCall(
+        from_agent_id=caller,
+        to_agent_id="child",
+        user_id=uid,
+        message="task",
+        source_thread_id="thr_parent",
+        source_session_key=None,
+        job_id="job-1",
+    )
+    prepared = await processor.prepare_peer_session(call)
+    assert prepared.session_key is None
+    assert processor_env["gateway"].thread_registry.get_thread("thr_parent~child") is None
+    await processor.record_peer_turn(
+        call, prepared.thread_id, {"messages": [AIMessage(content="private answer")]}
+    )
+    assert repo.head("thr_parent") == 0
+
+
+@pytest.mark.asyncio
+async def test_peer_projection_failure_preserves_room_answer(
+    processor_env: dict, caplog: pytest.LogCaptureFixture
+) -> None:
+    from langchain_core.messages import AIMessage
+    from octop_harness.teams.util import PeerCall
+
+    processor = processor_env["processor"]
+    repo = ThreadMessageRepo(processor_env["db"])
+    processor.replace_thread_message_repo(repo)
+    processor._agent_manager.get_agent.return_value = None
+    call = PeerCall(
+        from_agent_id="parent",
+        to_agent_id="child",
+        user_id=1,
+        message="task",
+        source_thread_id="thr_parent",
+        source_session_key=processor_env["parent_sk"],
+        job_id="job-1",
+    )
+    prepared = await processor.prepare_peer_session(call)
+    # The member page can disappear while its model is still running.
+    processor_env["gateway"].thread_registry.delete_thread(prepared.thread_id)
+    await processor.record_peer_turn(
+        call, prepared.thread_id, {"messages": [AIMessage(content="answer", id="reply")]}
+    )
+    assert "thr_parent~child" in caplog.text
+    assert repo.projection_status(prepared.thread_id) == "pending"
+    room, _ = repo.page("thr_parent", limit=10)
+    assert len(room) == 1
+    answer = json.loads(room[0].message_json)["data"]
+    assert answer["content"] == "answer"
+    assert answer["additional_kwargs"]["speaker_agent_id"] == "child"
 
 
 @pytest.mark.asyncio
@@ -1026,6 +1233,214 @@ def test_stamp_team_host_runtime_forces_async(processor_env: dict) -> None:
     expert_req: dict[str, object] = {}
     processor.teams.stamp_host_runtime(expert_req, "parent")
     assert "configurable" not in expert_req
+
+
+@pytest.mark.asyncio
+async def test_member_dispatch_attaches_expert_knowledge_and_connectors(
+    processor_env: dict,
+) -> None:
+    from types import SimpleNamespace
+
+    from langchain_core.messages import AIMessage
+    from octop_harness.request import ChatRequest
+
+    processor = processor_env["processor"]
+    manager = processor._agent_manager
+    kb = SimpleNamespace(
+        id="kb-expert",
+        owner_user_id=1,
+        default_open=False,
+        name="Handbook",
+        description="Ops notes",
+    )
+    manager.default_knowledge_base_ids = MagicMock(return_value=["kb-expert"])
+    manager.default_mcp_servers = MagicMock(return_value=["wiki"])
+    manager.merge_turn_mcp_servers = MagicMock(return_value=["wiki", "news"])
+    manager.prepare_chat_mcp = AsyncMock(return_value=[])
+    manager.providers.resolve_explicit_default_model.return_value = "openai/gpt-test"
+    manager.model_ref_allowed_for_user.return_value = True
+    manager.get_config.return_value = {}
+    manager._repos.knowledge_repo.list_visible.return_value = [kb]
+    seen: dict[str, object] = {}
+
+    async def fake_stream(_agent_id: str, request: dict[str, object]) -> object:
+        seen["request"] = request
+        yield {"type": "token", "content": "ok"}
+
+    manager.stream = fake_stream
+    harness = MagicMock()
+    harness.aget_history = AsyncMock(return_value=[AIMessage(content="ok")])
+    manager.get_agent.return_value = harness
+
+    await processor.teams.stream_peer_to_room(
+        ChatRequest(
+            messages="task",
+            thread_id="thr_parent~child",
+            agent_id="child",
+            user="1",
+            configurable={"peer_invoke_mode": "sync", "team_peers": ["sibling"]},
+        ),
+        room_thread_id="thr_parent",
+        speaker_id="child",
+    )
+
+    request = seen["request"]
+    assert isinstance(request, dict)
+    assert request["mcp_servers"] == ["wiki", "news"]
+    configurable = request["configurable"]
+    assert isinstance(configurable, dict)
+    assert configurable["knowledge_base_ids"] == ["kb-expert"]
+    assert configurable["peer_invoke_mode"] == "sync"
+    assert configurable["team_peers"] == ["sibling"]
+    assert configurable["conversation_mode"] == "craft"
+    assert request["conversation_mode"] == "craft"
+    assert request["model"] == "openai/gpt-test"
+    manager.prepare_chat_mcp.assert_awaited_once_with(
+        "child",
+        ["wiki", "news"],
+        connector_user_id=1,
+    )
+    manager.merge_turn_mcp_servers.assert_called_once_with(
+        1,
+        None,
+        apply_defaults=True,
+        extra_defaults=["wiki"],
+        agent_owner_id=1,
+    )
+
+
+@pytest.mark.asyncio
+async def test_member_dispatch_keeps_knowledge_when_connectors_fail(
+    processor_env: dict,
+) -> None:
+    from types import SimpleNamespace
+
+    from octop_harness.request import ChatRequest
+
+    processor = processor_env["processor"]
+    manager = processor._agent_manager
+    kb = SimpleNamespace(
+        id="kb-expert",
+        owner_user_id=1,
+        default_open=False,
+        name="Handbook",
+        description="",
+    )
+    manager.default_knowledge_base_ids = MagicMock(return_value=["kb-expert"])
+    manager.default_mcp_servers = MagicMock(return_value=["wiki"])
+    manager.merge_turn_mcp_servers = MagicMock(return_value=["wiki"])
+    manager.prepare_chat_mcp = AsyncMock(return_value=["wiki"])
+    manager._repos.knowledge_repo.list_visible.return_value = [kb]
+    seen: dict[str, object] = {}
+
+    async def fake_stream(_agent_id: str, request: dict[str, object]) -> object:
+        seen["request"] = request
+        yield {"type": "usage", "usage": {}}
+
+    manager.stream = fake_stream
+    harness = MagicMock()
+    harness.aget_history = AsyncMock(return_value=[])
+    manager.get_agent.return_value = harness
+
+    await processor.teams.stream_peer_to_room(
+        ChatRequest(messages="task", thread_id="thr_parent~child", agent_id="child", user="1"),
+        room_thread_id="thr_parent",
+        speaker_id="child",
+    )
+
+    request = seen["request"]
+    assert isinstance(request, dict)
+    assert "mcp_servers" not in request
+    configurable = request["configurable"]
+    assert isinstance(configurable, dict)
+    assert configurable["knowledge_base_ids"] == ["kb-expert"]
+
+
+@pytest.mark.asyncio
+async def test_member_dispatch_keeps_connectors_that_loaded(
+    processor_env: dict,
+) -> None:
+    from octop_harness.request import ChatRequest
+
+    processor = processor_env["processor"]
+    manager = processor._agent_manager
+    manager.default_knowledge_base_ids = MagicMock(return_value=[])
+    manager.default_mcp_servers = MagicMock(return_value=["wiki", "news"])
+    manager.merge_turn_mcp_servers = MagicMock(return_value=["wiki", "news"])
+    manager.prepare_chat_mcp = AsyncMock(return_value=["news"])
+    manager.connector_auth_blocked = AsyncMock(
+        return_value=[{"server": "news", "display_name": "News"}]
+    )
+    manager._repos.knowledge_repo.list_visible.return_value = []
+    seen: dict[str, object] = {}
+
+    async def fake_stream(_agent_id: str, request: dict[str, object]) -> object:
+        seen["request"] = request
+        yield {"type": "usage", "usage": {}}
+
+    manager.stream = fake_stream
+    harness = MagicMock()
+    harness.aget_history = AsyncMock(return_value=[])
+    manager.get_agent.return_value = harness
+
+    await processor.teams.stream_peer_to_room(
+        ChatRequest(
+            messages="task",
+            thread_id="thr_parent~child",
+            agent_id="child",
+            user="1",
+            configurable={"octop_team_dispatch_briefing": "do the task"},
+        ),
+        room_thread_id="thr_parent",
+        speaker_id="child",
+    )
+
+    request = seen["request"]
+    assert isinstance(request, dict)
+    assert request["mcp_servers"] == ["wiki"]
+    configurable = request["configurable"]
+    assert isinstance(configurable, dict)
+    assert configurable["conversation_mode"] == "craft"
+    briefing = configurable["octop_team_dispatch_briefing"]
+    assert isinstance(briefing, str)
+    assert "News" in briefing
+    assert "do the task" in briefing
+
+
+@pytest.mark.asyncio
+async def test_host_wrapup_does_not_attach_member_resources(processor_env: dict) -> None:
+    from octop_harness.request import ChatRequest
+
+    processor = processor_env["processor"]
+    processor._agent_repo.create(agent_id="host", user_id=1, name="Host", kind="team")
+    manager = processor._agent_manager
+    manager.default_knowledge_base_ids = MagicMock(return_value=["kb-expert"])
+    manager.default_mcp_servers = MagicMock(return_value=["wiki"])
+    manager.merge_turn_mcp_servers = MagicMock(return_value=["wiki"])
+    manager.prepare_chat_mcp = AsyncMock(return_value=[])
+    seen: dict[str, object] = {}
+
+    async def fake_stream(_agent_id: str, request: dict[str, object]) -> object:
+        seen["request"] = request
+        yield {"type": "usage", "usage": {}}
+
+    manager.stream = fake_stream
+    harness = MagicMock()
+    harness.aget_history = AsyncMock(return_value=[])
+    manager.get_agent.return_value = harness
+
+    await processor.teams.stream_peer_to_room(
+        ChatRequest(messages="wrap up", thread_id="thr_parent", agent_id="host", user="1"),
+        room_thread_id="thr_parent",
+        speaker_id="host",
+    )
+
+    request = seen["request"]
+    assert isinstance(request, dict)
+    assert "mcp_servers" not in request
+    configurable = request.get("configurable") or {}
+    assert "knowledge_base_ids" not in configurable
+    manager.prepare_chat_mcp.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1404,6 +1819,92 @@ async def test_member_hitl_waits_for_each_approval_before_finishing(processor_en
 
 
 @pytest.mark.asyncio
+async def test_member_inherits_room_allow_all_and_still_asks(processor_env: dict) -> None:
+    from octop_harness.request import ChatRequest
+
+    processor = processor_env["processor"]
+    gateway = processor_env["gateway"]
+    room_frames: list[dict[str, object]] = []
+
+    async def capture_room(frame: dict[str, object]) -> None:
+        room_frames.append(frame)
+
+    gateway.ws_hub.register("conn-room", capture_room)
+    gateway.ws_hub.subscribe("thr_parent", "conn-room")
+    processor.teams._hitl.session_policies.set("thr_parent", {"mode": "allow_all"})
+    resumes: list[list[dict[str, str]]] = []
+
+    async def fake_stream(_agent_id: str, _request: dict[str, object]) -> object:
+        yield {
+            "type": "hitl_required",
+            "request": {
+                "action_requests": [{"name": "execute", "args": {"command": "echo ok"}}],
+                "review_configs": [
+                    {"action_name": "execute", "allowed_decisions": ["approve", "reject"]}
+                ],
+            },
+        }
+
+    async def fake_resume(
+        _agent_id: str, thread_id: str, decisions: list[dict[str, str]]
+    ) -> object:
+        assert thread_id == "thr_parent~child"
+        resumes.append(decisions)
+        if len(resumes) == 1:
+            yield {
+                "type": "hitl_required",
+                "request": {
+                    "action_requests": [{"name": "ask_user_question", "args": {"question": "go?"}}],
+                    "review_configs": [
+                        {"action_name": "ask_user_question", "allowed_decisions": ["respond"]}
+                    ],
+                },
+            }
+            return
+        yield {"type": "token", "content": "done"}
+
+    processor._agent_manager.stream = fake_stream
+    processor._agent_manager.resume_hitl = fake_resume
+
+    task = asyncio.create_task(
+        processor.teams.stream_peer_to_room(
+            ChatRequest(messages="task", thread_id="thr_parent~child", agent_id="child", user="1"),
+            room_thread_id="thr_parent",
+            speaker_id="child",
+        )
+    )
+    pending_id = ""
+    for _ in range(50):
+        pending_id = next(
+            (
+                str(frame.get("pending_id"))
+                for frame in room_frames
+                if frame.get("type") == "hitl_required"
+            ),
+            "",
+        )
+        if pending_id:
+            break
+        assert not task.done()
+        await asyncio.sleep(0.01)
+    assert pending_id
+    assert resumes == [[{"type": "approve"}]]
+    assert processor.teams.deliver_member_hitl(pending_id, [{"type": "respond", "message": "yes"}])
+    result = await task
+    assert resumes[1][0]["type"] == "respond"
+    assert "done" in result["stream_text"]
+    hitl_names: list[object] = []
+    for frame in room_frames:
+        if frame.get("type") != "hitl_required":
+            continue
+        request = frame.get("request")
+        actions = request.get("action_requests") if isinstance(request, dict) else None
+        if isinstance(actions, list) and actions and isinstance(actions[0], dict):
+            hitl_names.append(actions[0].get("name"))
+    assert hitl_names == ["ask_user_question"]
+
+
+@pytest.mark.asyncio
 async def test_member_hitl_timeout_does_not_finish_the_job(
     processor_env: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1538,6 +2039,131 @@ async def test_fan_in_persists_member_turn_without_dispatch_prompt(
     )
     assert any("read_file" in item.message_json for item in inputs)
     assert all("internal dispatch" not in item.message_json for item in inputs)
+
+
+@pytest.mark.asyncio
+async def test_fan_in_saves_member_writes_on_the_host_workspace(
+    processor_env: dict, tmp_path: Path
+) -> None:
+    from langchain_core.messages import AIMessage
+    from octop_harness.teams.util import PeerCall
+
+    processor = processor_env["processor"]
+    processor._agent_repo.create(agent_id="host", user_id=1, name="Host", kind="team")
+    repo = MagicMock()
+    repo.append_if_ready = MagicMock(return_value=1)
+    processor.replace_thread_message_repo(repo)
+    workspace = tmp_path / "host-ws"
+    processor._agent_manager.resolve_workspace_dir = lambda _agent_id: workspace
+    change = {
+        "path": "notes.md",
+        "before": "old",
+        "after": "new",
+        "write_count": 1,
+        "tool_names": ["write_file"],
+    }
+    call = PeerCall(
+        from_agent_id="host",
+        to_agent_id="child",
+        user_id=1,
+        message="ask",
+        source_thread_id="thr_parent",
+        source_session_key=None,
+    )
+    await processor.teams.fan_in_peer_turn(
+        PeerCall(
+            from_agent_id="child",
+            to_agent_id="child",
+            user_id=1,
+            message="ask",
+            source_thread_id="thr_parent",
+            source_session_key=None,
+        ),
+        [AIMessage(content="wrote notes", id="msg-skip")],
+        host_file_changes=[change],
+    )
+    assert not (workspace / ".octop").exists()
+
+    await processor.teams.fan_in_peer_turn(
+        call,
+        [AIMessage(content="wrote notes", id="msg-final")],
+        live_streamed=True,
+        host_file_changes=[change],
+    )
+    saved = json.loads(
+        (workspace / ".octop" / "file_checkpoints" / "thr_parent" / "msg-final.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert saved["changes"] == [change]
+
+
+@pytest.mark.asyncio
+async def test_member_stream_drops_host_writes_when_the_turn_fails(processor_env: dict) -> None:
+    from octop_harness.request import ChatRequest
+
+    from octop.infra.agents.teams.host_checkpoints import (
+        note_team_host_write,
+        take_team_host_writes,
+    )
+
+    processor = processor_env["processor"]
+
+    async def fake_stream(_agent_id: str, _request: dict[str, object]) -> object:
+        if False:
+            yield {}
+        raise RuntimeError("boom")
+
+    processor._agent_manager.stream = fake_stream
+    note_team_host_write(
+        host_id="parent",
+        room_thread="thr_parent",
+        speaker_id="child",
+        path="notes.md",
+        before="old",
+        after="new",
+        tool_name="write_file",
+    )
+    with pytest.raises(RuntimeError, match="boom"):
+        await processor.teams.stream_peer_to_room(
+            ChatRequest(messages="task", thread_id="thr_parent~child", agent_id="child", user="1"),
+            room_thread_id="thr_parent",
+            speaker_id="child",
+        )
+    assert take_team_host_writes("thr_parent", "child") == []
+
+
+@pytest.mark.asyncio
+async def test_member_stream_returns_host_writes_for_fan_in(processor_env: dict) -> None:
+    from octop_harness.request import ChatRequest
+
+    from octop.infra.agents.teams.host_checkpoints import (
+        note_team_host_write,
+        take_team_host_writes,
+    )
+
+    processor = processor_env["processor"]
+
+    async def fake_stream(_agent_id: str, _request: dict[str, object]) -> object:
+        yield {"type": "token", "content": "done"}
+
+    processor._agent_manager.stream = fake_stream
+    note_team_host_write(
+        host_id="parent",
+        room_thread="thr_parent",
+        speaker_id="child",
+        path="notes.md",
+        before="old",
+        after="new",
+        tool_name="write_file",
+    )
+    result = await processor.teams.stream_peer_to_room(
+        ChatRequest(messages="task", thread_id="thr_parent~child", agent_id="child", user="1"),
+        room_thread_id="thr_parent",
+        speaker_id="child",
+    )
+    assert result["team_host_file_changes"][0]["path"] == "notes.md"
+    assert take_team_host_writes("thr_parent", "child") == []
 
 
 @pytest.mark.asyncio
@@ -2335,9 +2961,12 @@ def test_resolve_harness_model_uses_agent_default_and_upgrades_vision() -> None:
         needs_multimodal=True,
     )
     assert resolved == "p/vision"
+    from unittest.mock import ANY
+
     processor._agent_manager.providers.resolve_model_for_multimodal_turn.assert_called_once_with(
         "p/text-only",
         needs_multimodal=True,
+        allowed=ANY,
     )
 
 

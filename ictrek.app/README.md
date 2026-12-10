@@ -76,6 +76,12 @@ The Octop 1.0.3b5 base adds shared expert conversations, moving knowledge-base d
 
 Merged Octop `1.0.3b6` from `upstream/main` at `bf134dbd`. The dashboard adds chat-sidebar expert creation and sorting, knowledge-base entity graphs, and choosing the most recent or a pinned history conversation for cron jobs. Custom MCP connections can authorize again and resume a turn when OAuth expires. The VOS login flow, language bridge and application capabilities continue to use the VOS user's identity.
 
+## Upstream synchronization (2026-12-10)
+
+Merged Octop `1.0.3b11` from `upstream/main` at `5a8fbf81`. The dashboard includes a progressively expandable memory tree under Personalization → Memory, entity filters and build progress in the knowledge graph, task progress above the chat composer, and knowledge-base selection in scheduled tasks. Open Connectors → API Reference after signing in to see the live Memory, Knowledge and Cron contracts with the VOS path prefix.
+
+VOS login and tenant isolation, Scheduler model and knowledge-base defaults, HybRAG and MCPHub discovery, product MCP tools, and VOS operations remain integrated. Upstream connector sharing and stored-provider credential checks apply to the updated dashboard.
+
 ## VOS operations
 
 Open Admin → Application Settings → VOS Operations. Only a VOS super administrator can authorize a diagnostics grant, which lasts up to 15 minutes. View application and workflow state, container health, filtered logs, Docker-published ports and unused images. Enable expert access when authorizing to use `vos_diagnostics` in your experts. The grant and any expert access end when you close it or sign out of v-Octop.

@@ -10,7 +10,7 @@ import { useTranslation } from "react-i18next";
 import cx from "classnames";
 import { request } from "../../../../api/request";
 import type { ProviderModel, ProviderRow } from "../useProviders";
-import { isEmbeddingModel } from "../useProviders";
+import { isEmbeddingModel, providerHasCredential } from "../useProviders";
 import { isOnnxProviderRow } from "../presetUtils";
 import styles from "../index.module.less";
 
@@ -25,6 +25,7 @@ interface EmbeddingModelPoolProps {
 interface PoolEntry {
   providerId: number;
   providerName: string;
+  providerDisplayName: string;
   providerKind: string;
   model: ProviderModel;
 }
@@ -32,6 +33,7 @@ interface PoolEntry {
 interface Grouped {
   providerId: number;
   providerName: string;
+  providerDisplayName: string;
   providerKind: string;
   models: ProviderModel[];
 }
@@ -51,15 +53,17 @@ export function EmbeddingModelPool({
   const entries = useMemo(() => {
     const out: PoolEntry[] = [];
     for (const provider of providers) {
-      if (!provider.enabled || !provider.api_key) continue;
+      if (!provider.enabled || !providerHasCredential(provider)) continue;
       const onnx = isOnnxProviderRow(provider);
+      if (!onnx && !provider.base_url) continue;
       const embeddingLane = onnx || provider.purpose === "embedding";
       for (const model of provider.models ?? []) {
-        if (model.enabled === false) continue;
-        if (!embeddingLane && !isEmbeddingModel(model)) continue;
+        if (model.enabled === false || !model.id.trim()) continue;
+        if (!isEmbeddingModel(model, embeddingLane)) continue;
         out.push({
           providerId: provider.id,
           providerName: provider.name,
+          providerDisplayName: provider.display_name?.trim() || provider.name,
           providerKind: provider.kind,
           model,
         });
@@ -69,17 +73,18 @@ export function EmbeddingModelPool({
   }, [providers]);
 
   const grouped = useMemo(() => {
-    const map = new Map<string, Grouped>();
+    const map = new Map<number, Grouped>();
     for (const entry of entries) {
-      let group = map.get(entry.providerName);
+      let group = map.get(entry.providerId);
       if (!group) {
         group = {
           providerId: entry.providerId,
           providerName: entry.providerName,
+          providerDisplayName: entry.providerDisplayName,
           providerKind: entry.providerKind,
           models: [],
         };
-        map.set(entry.providerName, group);
+        map.set(entry.providerId, group);
       }
       group.models.push(entry.model);
     }
@@ -189,11 +194,11 @@ export function EmbeddingModelPool({
       <p className={styles.poolDesc}>{t("models.embeddingModelPoolDesc")}</p>
       <div className={styles.poolList}>
         {grouped.map((group) => (
-          <div key={group.providerName} className={styles.poolGroup}>
+          <div key={group.providerId} className={styles.poolGroup}>
             <div className={styles.poolGroupHeader}>
               <div className={styles.poolGroupHeaderLeft}>
                 <span className={styles.poolGroupName}>
-                  {group.providerName}
+                  {group.providerDisplayName}
                 </span>
                 <Tag className={styles.poolGroupKind}>{group.providerKind}</Tag>
               </div>
@@ -237,6 +242,7 @@ export function EmbeddingModelPool({
                               void handleTest({
                                 providerId: group.providerId,
                                 providerName: group.providerName,
+                                providerDisplayName: group.providerDisplayName,
                                 providerKind: group.providerKind,
                                 model,
                               })
@@ -253,6 +259,7 @@ export function EmbeddingModelPool({
                               void handleTest({
                                 providerId: group.providerId,
                                 providerName: group.providerName,
+                                providerDisplayName: group.providerDisplayName,
                                 providerKind: group.providerKind,
                                 model,
                               })

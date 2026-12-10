@@ -1,15 +1,5 @@
 import { useTranslation } from "react-i18next";
 import { Navigate, useSearchParams } from "react-router-dom";
-import {
-  Activity,
-  Archive,
-  FileJson,
-  KeyRound,
-  Lock,
-  RefreshCw,
-  ShieldCheck,
-  Variable,
-} from "lucide-react";
 import EnvironmentsPage from "../Environments";
 import { ObservabilitySettingsPanel } from "../Observability";
 import BackupRestorePanel from "../BackupRestore";
@@ -38,19 +28,19 @@ type TabKey =
   | "vos-ops";
 
 const TABS: TabBarItem<TabKey>[] = [
-  { key: "env-vars", labelKey: "nav.environments", icon: Variable },
-  { key: "observability", labelKey: "nav.observability", icon: Activity },
-  { key: "backup", labelKey: "nav.backupRestore", icon: Archive },
-  { key: "https", labelKey: "nav.https", icon: Lock },
-  { key: "captcha", labelKey: "nav.loginCaptcha", icon: ShieldCheck },
+  { key: "env-vars", labelKey: "nav.environments" },
+  { key: "observability", labelKey: "nav.observability" },
+  { key: "backup", labelKey: "nav.backupRestore" },
+  { key: "https", labelKey: "nav.https" },
+  { key: "captcha", labelKey: "nav.loginCaptcha" },
   ...(import.meta.env.VITE_VOS === "1"
     ? []
-    : [{ key: "webauthn" as const, labelKey: "nav.passkeys", icon: KeyRound }]),
-  { key: "config", labelKey: "adminAppConfig.title", icon: FileJson },
+    : [{ key: "webauthn" as const, labelKey: "nav.passkeys" }]),
+  { key: "config", labelKey: "adminAppConfig.title" },
   ...(import.meta.env.VITE_VOS === "1"
-    ? [{ key: "vos-ops" as const, labelKey: "vosOps.title", icon: ShieldCheck }]
+    ? [{ key: "vos-ops" as const, labelKey: "vosOps.title" }]
     : []),
-  { key: "updates", labelKey: "nav.checkUpdates", icon: RefreshCw },
+  { key: "updates", labelKey: "nav.checkUpdates" },
 ];
 
 function parseTab(raw: string | null): TabKey {
@@ -117,7 +107,12 @@ export default function AdvancedSettingsPage() {
       title={t("pageShell.adminAdvanced.title")}
       subtitle={t("pageShell.adminAdvanced.subtitle")}
       tabBar={
-        <TabBar tabs={allowedTabs} activeKey={activeTab} onChange={selectTab} />
+        <TabBar
+          plain
+          tabs={allowedTabs}
+          activeKey={activeTab}
+          onChange={selectTab}
+        />
       }
     >
       <div className={tabStyles.tabContent}>{renderTab()}</div>

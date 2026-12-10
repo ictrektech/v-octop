@@ -28,7 +28,7 @@ import WorkspaceDrawer from "../../Agent/Workspace/components/WorkspaceDrawer";
 import SubagentCatalogDrawer from "./SubagentCatalogDrawer";
 import SkillCatalogDrawer from "./SkillCatalogDrawer";
 import ChannelCatalogDrawer from "./ChannelCatalogDrawer";
-import MemoryCatalogDrawer from "./MemoryCatalogDrawer";
+import { memoryPaths } from "../../../routes/memoryPaths";
 import ToolCatalogDrawer from "./ToolCatalogDrawer";
 import PluginCatalogDrawer from "./PluginCatalogDrawer";
 import { request } from "../../../api/request";
@@ -50,7 +50,11 @@ import { apiErrorMessage } from "../../../utils/apiError";
 import styles from "../index.module.less";
 import RemoteExpertHint from "../../Chat/components/RemoteExpertHint";
 import { expertDeleteConfirm } from "../../../utils/remoteExpert";
-import { SharedResourceBadge } from "../../../components/SharedResourceBadge";
+import {
+  incomingShareProps,
+  SharedAvatarMark,
+  SharedResourceBadge,
+} from "../../../components/SharedResourceBadge";
 import {
   canManageExpert,
   canReadAgentRuntimeStatus,
@@ -107,9 +111,6 @@ export default function AgentExpertsTable({
     string | null
   >(null);
   const [channelCatalogAgentId, setChannelCatalogAgentId] = useState<
-    string | null
-  >(null);
-  const [memoryCatalogAgentId, setMemoryCatalogAgentId] = useState<
     string | null
   >(null);
   const [subagentCatalogAgentId, setSubagentCatalogAgentId] = useState<
@@ -311,35 +312,38 @@ export default function AgentExpertsTable({
       fixed: isMobile ? undefined : "left",
       render: (name: string, row) => (
         <div className={styles.tableNameCell}>
-          <ManagedAvatarMark
-            runner={
-              row.kind === "managed" &&
-              typeof row.config?.managed_runner === "string"
-                ? row.config.managed_runner
-                : null
-            }
-          >
-            <span
-              className={styles.tableIcon}
-              style={{
-                color: row.color || "#6366f1",
-                background: `${row.color || "#6366f1"}1a`,
-              }}
+          <SharedAvatarMark {...incomingShareProps(row)}>
+            <ManagedAvatarMark
+              runner={
+                row.kind === "managed" &&
+                typeof row.config?.managed_runner === "string"
+                  ? row.config.managed_runner
+                  : null
+              }
             >
-              <ExpertIcon
-                iconUrl={row.icon_url}
-                iconName={row.icon_name}
-                size={row.icon_url ? 28 : 16}
-              />
-            </span>
-          </ManagedAvatarMark>
+              <span
+                className={styles.tableIcon}
+                style={{
+                  color: row.color || "#6366f1",
+                  background: "transparent",
+                }}
+              >
+                <ExpertIcon
+                  iconUrl={row.icon_url}
+                  iconName={row.icon_name}
+                  size={row.icon_url ? 28 : 16}
+                  className={row.icon_url ? styles.tableIconFill : undefined}
+                />
+              </span>
+            </ManagedAvatarMark>
+          </SharedAvatarMark>
           <span className={styles.tableNameText}>{name}</span>
           <SharedResourceBadge
             shared={row.is_shared}
             owned={!isSharedExpertViewer(row)}
             ownerName={row.owner_username}
           />
-          <RemoteExpertHint agent={row} />
+          <RemoteExpertHint agent={row} compact />
         </div>
       ),
     },
@@ -440,16 +444,19 @@ export default function AgentExpertsTable({
       title: t("experts.table.persona", "人格"),
       dataIndex: "persona_mbti",
       width: 120,
-      render: (value: string | null, row) => (
-        <MbtiPersonaTag
-          value={value}
-          onClick={
-            canManageExpert(row, user)
-              ? () => openMbtiCatalog(row.agent_id)
-              : undefined
-          }
-        />
-      ),
+      render: (value: string | null, row) =>
+        row.kind === "managed" ? (
+          "—"
+        ) : (
+          <MbtiPersonaTag
+            value={value}
+            onClick={
+              canManageExpert(row, user)
+                ? () => openMbtiCatalog(row.agent_id)
+                : undefined
+            }
+          />
+        ),
     },
     {
       title: t("experts.table.actions", "操作"),
@@ -536,12 +543,16 @@ export default function AgentExpertsTable({
                 )}
                 <AgentMoreActions
                   buttonClassName={styles.tableActionBtn}
+                  managed={row.kind === "managed"}
                   onSkills={() => setSkillCatalogAgentId(row.agent_id)}
                   onSubagents={() => openSubagentCatalog(row.agent_id)}
                   onTools={() => setToolSettingsAgentId(row.agent_id)}
                   onPlugins={() => setPluginCatalogAgentId(row.agent_id)}
                   onMbti={() => openMbtiCatalog(row.agent_id)}
-                  onMemory={() => setMemoryCatalogAgentId(row.agent_id)}
+                  onMemory={() => {
+                    setActiveAgent(row.agent_id);
+                    navigate(memoryPaths.library);
+                  }}
                   onChannels={() => setChannelCatalogAgentId(row.agent_id)}
                 />
               </>
@@ -606,6 +617,10 @@ export default function AgentExpertsTable({
       />
       <ToolCatalogDrawer
         agentId={toolSettingsAgentId ?? ""}
+        managed={
+          agents.find((row) => row.agent_id === toolSettingsAgentId)?.kind ===
+          "managed"
+        }
         open={toolSettingsAgentId !== null}
         onClose={() => setToolSettingsAgentId(null)}
       />
@@ -618,11 +633,6 @@ export default function AgentExpertsTable({
         agentId={channelCatalogAgentId ?? ""}
         open={channelCatalogAgentId !== null}
         onClose={() => setChannelCatalogAgentId(null)}
-      />
-      <MemoryCatalogDrawer
-        agentId={memoryCatalogAgentId ?? ""}
-        open={memoryCatalogAgentId !== null}
-        onClose={() => setMemoryCatalogAgentId(null)}
       />
       <SubagentCatalogDrawer
         agentId={subagentCatalogAgentId ?? ""}

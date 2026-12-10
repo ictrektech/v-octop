@@ -13,23 +13,14 @@ import VosModelCatalog from "./components/VosModelCatalog";
  */
 import { useMemo, useState } from "react";
 import { Button, Divider, Empty, Space, Tabs, Typography } from "antd";
-import {
-  Boxes,
-  Images,
-  MessageSquareText,
-  Mic2,
-  Plus,
-  RefreshCw,
-  Scale,
-  Search,
-} from "lucide-react";
+import { Plus, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 import PageShell from "../../../layouts/PageShell";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { userCan } from "../../../utils/permissions";
 import { useProviders, type ProviderRow } from "./useProviders";
-import { isEmbeddingProvider } from "./useProviders";
+import { isEmbeddingProvider, providerHasCredential } from "./useProviders";
 import {
   groupPresets,
   isLocalPreset,
@@ -273,7 +264,7 @@ export default function ModelsPage() {
   const hasContent = presets.length > 0 || providers.length > 0;
 
   return (
-    <PageShell
+    <PageShell.Tabbed
       title={t("pageShell.models.title")}
       subtitle={t("pageShell.models.subtitle")}
       actions={
@@ -288,91 +279,64 @@ export default function ModelsPage() {
           </Space>
         ) : null
       }
+      tabBar={
+        <Tabs
+          className={styles.modelTabNav}
+          activeKey={modelCategory}
+          onChange={setModelCategory}
+          items={[
+            ...(canChat
+              ? [
+                  {
+                    key: "chat",
+                    label: t("models.chatModelsTab"),
+                  },
+                ]
+              : []),
+            ...(canEmbedding
+              ? [
+                  {
+                    key: "embedding",
+                    label: t("models.embeddingModelsTab"),
+                  },
+                ]
+              : []),
+            ...(canGeneration
+              ? [
+                  {
+                    key: "generation",
+                    label: t("models.generationModelsTab"),
+                  },
+                ]
+              : []),
+            ...(canVoice
+              ? [
+                  {
+                    key: "voice",
+                    label: t("models.voiceModelsTab"),
+                  },
+                ]
+              : []),
+            ...(canDecision
+              ? [
+                  {
+                    key: "decision",
+                    label: t("models.decisionModelsTab"),
+                  },
+                ]
+              : []),
+            ...(canSearch
+              ? [
+                  {
+                    key: "search",
+                    label: t("models.searchModelsTab"),
+                  },
+                ]
+              : []),
+          ]}
+        />
+      }
     >
-      <Tabs
-        activeKey={modelCategory}
-        onChange={setModelCategory}
-        items={[
-          ...(canChat
-            ? [
-                {
-                  key: "chat",
-                  label: (
-                    <Space className={styles.modelTabLabel} size={6}>
-                      <MessageSquareText size={15} />
-                      {t("models.chatModelsTab")}
-                    </Space>
-                  ),
-                },
-              ]
-            : []),
-          ...(canEmbedding
-            ? [
-                {
-                  key: "embedding",
-                  label: (
-                    <Space className={styles.modelTabLabel} size={6}>
-                      <Boxes size={15} />
-                      {t("models.embeddingModelsTab")}
-                    </Space>
-                  ),
-                },
-              ]
-            : []),
-          ...(canGeneration
-            ? [
-                {
-                  key: "generation",
-                  label: (
-                    <Space className={styles.modelTabLabel} size={6}>
-                      <Images size={15} />
-                      {t("models.generationModelsTab")}
-                    </Space>
-                  ),
-                },
-              ]
-            : []),
-          ...(canVoice
-            ? [
-                {
-                  key: "voice",
-                  label: (
-                    <Space className={styles.modelTabLabel} size={6}>
-                      <Mic2 size={15} />
-                      {t("models.voiceModelsTab")}
-                    </Space>
-                  ),
-                },
-              ]
-            : []),
-          ...(canDecision
-            ? [
-                {
-                  key: "decision",
-                  label: (
-                    <Space className={styles.modelTabLabel} size={6}>
-                      <Scale size={15} />
-                      {t("models.decisionModelsTab")}
-                    </Space>
-                  ),
-                },
-              ]
-            : []),
-          ...(canSearch
-            ? [
-                {
-                  key: "search",
-                  label: (
-                    <Space className={styles.modelTabLabel} size={6}>
-                      <Search size={15} />
-                      {t("models.searchModelsTab")}
-                    </Space>
-                  ),
-                },
-              ]
-            : []),
-        ]}
-      />
       {modelCategory === "generation" ? (
         <>
           {import.meta.env.VITE_VOS === "1" && <VosModelCatalog category="generation" />}
@@ -391,13 +355,13 @@ export default function ModelsPage() {
             <VosModelCatalog category="decision" />
           )}
           <DecisionSettingsPanel
-            openRouterKey={
+            openRouterProviderId={
               providers.find(
                 (provider) =>
-                  provider.api_key &&
+                  providerHasCredential(provider) &&
                   (provider.name === "openrouter" ||
                     (provider.base_url ?? "").includes("openrouter.ai")),
-              )?.api_key
+              )?.id
             }
           />
         </>
@@ -520,6 +484,6 @@ export default function ModelsPage() {
           apiPrefix="/admin/providers"
         />
       )}
-    </PageShell>
+    </PageShell.Tabbed>
   );
 }

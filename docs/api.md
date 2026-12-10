@@ -10,6 +10,27 @@ described in [Chat (WebSocket)](#chat-websocket).
 
 ## Authentication
 
+For external Codex memory extraction, the dashboard publishes with
+`PUT /api/memory-mcp/tokens/{token_id}/codex-model?space_id=...&apply=true` using the signed-in user's
+space management session. An opted-in hook calls `POST /api/memory-mcp/codex-config` with its own writable
+Memory bearer token. An empty request object fetches the published mode and revision. Sending
+`applied_revision` acknowledges the matching revision. Terminal status and completed model runs remain separate.
+
+`POST /api/memory-mcp/codex-review` accepts the terminal's captured event IDs and reviews up to three
+independently updateable facts per turn. Each proposed fact carries a standalone assertion and an exact
+quote from its owning user event. Temporary directives and informational questions are skipped.
+A repeated fact appends evidence to the original record. An explicit, evidenced change supersedes the
+previous confirmed value and retains its history. An uncertain change creates a conflict for review. A successful nonempty response includes `candidate_ids` and the first
+`candidate_id` for older uploaders. An empty review returns `status: skipped`. Review credentials and
+existing completed-turn receipts retain their original scope.
+
+The dashboard pins the terminal installer to the octop-memory v1.0.8 release. Writable Codex
+installations opt in with `OCTOP_CODEX_PANEL_SYNC=1` and the dashboard's review URL. A build
+can also supply a matching same-origin wheel with `VITE_CODEX_HARNESS_WHEEL` and a SHA-256
+fragment. Installation commands prompt for a token locally, and manual JSON contains a
+`<TOKEN>` placeholder. Copying setup leaves the current credential active. Explicit rotation
+first resolves the token in the managed space, then returns its replacement once.
+
 | Header | Value |
 |--------|-------|
 | `Authorization` | `Bearer <access_token>` from `POST /api/auth/login` |
@@ -317,6 +338,7 @@ starts a new conversation on the channel and ignores the history pin.
 | `POST`   | `/providers/{id}/test` | user | `{ok, latency_ms?, error?}` (one-token ping with 10 s timeout) |
 | `GET`    | `/admin/providers/magpie/discovery` | providers | Local Magpie hello on the Octop host. `{available, base_url, version}`. Misses stay `available: false` and omit the upstream body. No URL parameter. |
 | `POST`   | `/admin/providers/fetch-models` | providers | OpenAI-compatible `GET /models` for a draft. Magpie responses keep model ids and optional capability fields. |
+| `POST`   | `/admin/providers/codex-oauth/sync-models` | providers | Refresh the saved ChatGPT catalog for the signed-in account. Sign-in also runs this sync. New models start enabled, existing toggles are preserved, and retired models are removed. Returns `{ok, total, enabled, added, removed, changed}` on success. On discovery failure or an empty result, returns `{ok: false, reason}` and keeps the saved catalog. |
 | `POST`   | `/admin/providers` | admin | same body as user POST; row has `user_id = NULL` |
 | `PATCH`  | `/admin/providers/{id}` | admin | as user PATCH but works on shared rows |
 | `DELETE` | `/admin/providers/{id}` | admin | `204` |
@@ -411,14 +433,29 @@ Bundled experts live in `src/octop/infra/agents/experts/library/`
 | `GET`    | `/agents/{aid}/heartbeat-config` | owner | read heartbeat YAML |
 | `PUT`    | `/agents/{aid}/heartbeat-config` | owner | write heartbeat YAML |
 | `GET`    | `/agents/{aid}/memory/daily` | owner | list daily memory files |
-| `GET`/`PUT` | `/agents/{aid}/memory/extract-config` | owner/admin | Read/update memory runtime and extraction options; omitted fields retain their stored values |
+| `GET`/`PUT` | `/agents/{aid}/memory/extract-config` | owner/admin | Read/update memory runtime and extraction options. `aux_model_mode` and `extract_rules_mode` independently accept `inherit` or `custom`. Omitted fields keep their values. A legacy `aux_model: null` leaves the selection unchanged. Explicit `custom` with a null model follows the expert’s chat model. For a selected extraction model such as HY4, `extract_thinking: "auto"` or `"off"` uses the provider’s request-body switch when available. Explicit `extract_extra_body` values take priority. |
+| `GET`/`PUT` | `/settings/memory-defaults` | `memory_defaults` | Read or patch the global `aux_model`, `extract_keep_rules` and `extract_skip_rules`. The caller must have access to a newly selected model. On save, `affected_agent_count` counts enabled experts inheriting a changed setting, including stopped experts that will pick it up when started. |
 | `GET`/`PUT` | `/agents/{aid}/memory/strong` | owner | read/edit user-maintained MEMORY.md, including for stopped agents; new sessions snapshot full content once, existing sessions keep their snapshot |
 | `GET`/`PUT` | `/agents/{aid}/memory/user` | owner | read/edit user-maintained USER.md with the same session snapshot policy; distinct from the derived profile |
 | `GET` | `/agents/{aid}/memory/manual-review` | owner | read persisted reconciliation status against current documents; no model call or memory mutation |
 | `POST` | `/agents/{aid}/memory/manual-review` | owner | reconcile saved USER.md + MEMORY.md against up to 100 unchecked atoms; duplicates remain stored, proven conflicts retire the old atom and create a replacement review candidate with evidence |
 | `GET`    | `/agents/{aid}/memory/daily/{filename}` | owner | read one daily memory |
 | `DELETE` | `/agents/{aid}/memory/daily/{filename}` | owner | delete one daily memory |
+| `GET`/`PUT` | `/agents/{aid}/proactive-care` | owner/admin | Read or save the care schedule and generation settings |
 | `GET`/`POST` | `/memory/...` | user | memory API (dashboard memory tab) |
+
+For proactive care, `model_ref` accepts an enabled `provider/model` or `null` to
+follow the effective memory extraction model (expert override or global default).
+If unset, unavailable or unauthorized, the authorized chat default or automatic
+route is used. A pinned care model that loses access stops the round. The
+response includes `default_model_ref` for the inherited selection. Only the
+model is inherited. Reasoning and timeout are specific to care. Set `reasoning_effort` to `auto`, to `disabled` if the model supports
+switching reasoning off, or to one of its advertised efforts.
+`generation_timeout_seconds` is an integer from 1 to 3600 and defaults to 30
+per attempt. A generation timeout gets one more attempt in the same round
+while delivery is still appropriate. Empty visible text ends the round before
+any message or push record is written. Clients sending only the schedule
+preserve previously saved generation settings.
 
 The extraction-config API accepts independent `memory_capture_enabled` and
 `memory_recall_inject_enabled` booleans. Both default to `true`: set the first to
@@ -651,6 +688,10 @@ instead of `streamable_http`.
 | Method | Path | Auth | Notes |
 |--------|------|------|-------|
 | `GET`/`PUT` | `/admin/observability` | admin | Langfuse configuration (host, project, env) |
+| `GET`/`PUT` | `/admin/observability/cls` | `observability` | Read or save the database-backed CLS configuration (`aksk` or `api_key`) |
+| `POST` | `/admin/observability/cls/api-keys` | `observability` | Create a CLS AgentObs API Key (`CreateApiKey`) for an application |
+| `GET` | `/admin/observability/cls/effective` | `observability` | Masked CLS settings, including deployment settings when `active_backend=cls_env` |
+| `POST` | `/admin/observability/cls/effective/test` | `observability` | Probe the configured Trace Topic from the server, using the same source as the effective settings view |
 | `GET`    | `/admin/security` | admin | global security policy |
 | `PUT`    | `/admin/security` | admin | update global policy |
 | `GET`    | `/admin/security/tool-guard/rules` | admin | active command guard rules |

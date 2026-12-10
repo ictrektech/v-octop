@@ -28,8 +28,46 @@ import {
   STORAGE_TYPE_DEFS,
   type StorageBackendRow,
 } from "./useStorageBackends";
+import CodeEditor from "../../Agent/Workspace/components/CodeEditor";
 import { DockerEnvFooter } from "./DockerEnvFooter";
 import { storageProbeMessage } from "./storageProbeMessage";
+import styles from "./storage.module.less";
+
+function cubeSandboxScope(raw: unknown): "agent" | "user" {
+  return raw === "user" ? "user" : "agent";
+}
+
+function parseConfigObject(raw: string | undefined): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw?.trim() || "{}") as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return { ...(parsed as Record<string, unknown>) };
+    }
+  } catch {
+    return {};
+  }
+  return {};
+}
+
+/** Ant Design Form-compatible Monaco JSON editor. */
+function JsonConfigEditor({
+  value,
+  onChange,
+}: {
+  value?: string;
+  onChange?: (next: string) => void;
+}) {
+  return (
+    <div className={styles.jsonEditorFrame}>
+      <CodeEditor
+        path="storage-backend-config.json"
+        language="json"
+        value={value ?? ""}
+        onChange={(next) => onChange?.(next)}
+      />
+    </div>
+  );
+}
 
 interface StorageBackendDrawerProps {
   open: boolean;
@@ -109,7 +147,11 @@ export function StorageBackendDrawer({
           config_json: editing.config_json ?? "",
           note: editing.note ?? "",
           sandbox_scope:
-            typeof cfg.sandbox_scope === "string" ? cfg.sandbox_scope : "agent",
+            editing.kind === "cubesandbox"
+              ? cubeSandboxScope(cfg.sandbox_scope ?? cfg.octop_scope)
+              : typeof cfg.sandbox_scope === "string"
+              ? cfg.sandbox_scope
+              : "agent",
           sandbox_prefix:
             typeof cfg.sandbox_prefix === "string"
               ? cfg.sandbox_prefix
@@ -128,6 +170,9 @@ export function StorageBackendDrawer({
           form.setFieldValue("bucket", "python:3.12-slim");
           form.setFieldValue("sandbox_scope", "agent");
           form.setFieldValue("sandbox_prefix", "octop_sandbox");
+        }
+        if (kind === "cubesandbox") {
+          form.setFieldValue("sandbox_scope", "agent");
         }
         if (kind === "opensandbox") {
           form.setFieldValue("bucket", "python:3.12");
@@ -167,17 +212,7 @@ export function StorageBackendDrawer({
       if (values.secret_key?.trim()) body.secret_key = values.secret_key.trim();
 
       if (values.kind === "docker") {
-        let cfg: Record<string, unknown> = {};
-        try {
-          const parsed = JSON.parse(
-            values.config_json?.trim() || "{}",
-          ) as unknown;
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            cfg = { ...(parsed as Record<string, unknown>) };
-          }
-        } catch {
-          cfg = {};
-        }
+        const cfg = parseConfigObject(values.config_json);
         const scope = (values.sandbox_scope || "agent").trim() || "agent";
         cfg.sandbox_scope = scope;
         cfg.sandbox_prefix =
@@ -192,6 +227,15 @@ export function StorageBackendDrawer({
         } else if (scope !== "user") {
           delete cfg.username;
         }
+        body.config_json = JSON.stringify(cfg);
+      } else if (values.kind === "cubesandbox") {
+        const cfg = parseConfigObject(values.config_json);
+        const scope = cubeSandboxScope(values.sandbox_scope);
+        cfg.sandbox_scope = scope;
+        cfg.octop_scope = scope;
+        delete cfg.sandbox_prefix;
+        delete cfg.sandbox_id;
+        delete cfg.username;
         body.config_json = JSON.stringify(cfg);
       }
 
@@ -224,13 +268,17 @@ export function StorageBackendDrawer({
       // New docker / OpenSandbox backends are enabled by default — probe (and
       // install optional SDK) immediately.
       if (
-        (values.kind === "docker" || values.kind === "opensandbox") &&
+        (values.kind === "docker" ||
+          values.kind === "opensandbox" ||
+          values.kind === "cubesandbox") &&
         backendId != null
       ) {
         const hide = message.loading(
           t(
             values.kind === "opensandbox"
               ? "storage.opensandboxInstalling"
+              : values.kind === "cubesandbox"
+              ? "storage.cubesandboxProbing"
               : "storage.dockerPulling",
           ),
           0,
@@ -318,6 +366,13 @@ export function StorageBackendDrawer({
   const hasField = (key: string) => {
     if (!typeDef) return true; // show all fields when no type selected
     return typeDef.fields.some((f) => f.key === key);
+  };
+
+  /** Prefer type-def ``secret``; ``secret_key`` defaults to password input. */
+  const fieldIsSecret = (key: string) => {
+    const f = typeDef?.fields.find((fd) => fd.key === key);
+    if (f?.secret !== undefined) return !!f.secret;
+    return key === "secret_key";
   };
 
   const handleProbe = async () => {
@@ -434,7 +489,15 @@ export function StorageBackendDrawer({
           <Select
             options={kindOptions}
             disabled={isEdit || !!presetKind}
-            onChange={(v: string) => setActiveKind(v)}
+            onChange={(v: string) => {
+              setActiveKind(v);
+              if (v === "cubesandbox") {
+                form.setFieldValue(
+                  "sandbox_scope",
+                  cubeSandboxScope(form.getFieldValue("sandbox_scope")),
+                );
+              }
+            }}
           />
         </Form.Item>
 
@@ -457,14 +520,25 @@ export function StorageBackendDrawer({
               isEdit && editing?.access_key ? editing.access_key : undefined
             }
           >
-            <Input.Password
-              placeholder={
-                isEdit
-                  ? t("common.unchanged")
-                  : fieldPlaceholder("access_key", "AKIDxxx")
-              }
-              visibilityToggle
-            />
+            {fieldIsSecret("access_key") ? (
+              <Input.Password
+                placeholder={
+                  isEdit
+                    ? t("common.unchanged")
+                    : fieldPlaceholder("access_key", "AKIDxxx")
+                }
+                visibilityToggle
+              />
+            ) : (
+              <Input
+                autoComplete="username"
+                placeholder={
+                  isEdit
+                    ? t("common.unchanged")
+                    : fieldPlaceholder("access_key", "AKIDxxx")
+                }
+              />
+            )}
           </Form.Item>
         )}
 
@@ -484,14 +558,24 @@ export function StorageBackendDrawer({
                 : []
             }
           >
-            <Input.Password
-              placeholder={
-                isEdit
-                  ? t("common.unchanged")
-                  : fieldPlaceholder("secret_key", "SKEYxxx")
-              }
-              visibilityToggle
-            />
+            {fieldIsSecret("secret_key") ? (
+              <Input.Password
+                placeholder={
+                  isEdit
+                    ? t("common.unchanged")
+                    : fieldPlaceholder("secret_key", "SKEYxxx")
+                }
+                visibilityToggle
+              />
+            ) : (
+              <Input
+                placeholder={
+                  isEdit
+                    ? t("common.unchanged")
+                    : fieldPlaceholder("secret_key", "SKEYxxx")
+                }
+              />
+            )}
           </Form.Item>
         )}
 
@@ -560,31 +644,41 @@ export function StorageBackendDrawer({
           </Form.Item>
         )}
 
+        {(activeKind === "docker" || activeKind === "cubesandbox") && (
+          <Form.Item
+            name="sandbox_scope"
+            label={t("storage.sandboxScopeLabel")}
+            extra={
+              activeKind === "cubesandbox"
+                ? t("storage.cubeScopeExtra")
+                : t("storage.sandboxScopeExtra")
+            }
+            initialValue="agent"
+          >
+            <Select
+              options={[
+                {
+                  value: "agent",
+                  label: t("storage.sandboxScopeAgent"),
+                },
+                {
+                  value: "user",
+                  label: t("storage.sandboxScopeUser"),
+                },
+                ...(activeKind === "docker"
+                  ? [
+                      {
+                        value: "fixed",
+                        label: t("storage.sandboxScopeFixed"),
+                      },
+                    ]
+                  : []),
+              ]}
+            />
+          </Form.Item>
+        )}
         {activeKind === "docker" && (
           <>
-            <Form.Item
-              name="sandbox_scope"
-              label={t("storage.sandboxScopeLabel")}
-              extra={t("storage.sandboxScopeExtra")}
-              initialValue="agent"
-            >
-              <Select
-                options={[
-                  {
-                    value: "agent",
-                    label: t("storage.sandboxScopeAgent"),
-                  },
-                  {
-                    value: "user",
-                    label: t("storage.sandboxScopeUser"),
-                  },
-                  {
-                    value: "fixed",
-                    label: t("storage.sandboxScopeFixed"),
-                  },
-                ]}
-              />
-            </Form.Item>
             <Form.Item
               name="sandbox_prefix"
               label={t("storage.sandboxPrefixLabel")}
@@ -630,12 +724,10 @@ export function StorageBackendDrawer({
                 <Form.Item
                   name="config_json"
                   extra={t("storage.advancedConfigExtra")}
+                  trigger="onChange"
+                  getValueFromEvent={(next: string) => next}
                 >
-                  <Input.TextArea
-                    rows={5}
-                    placeholder='{"addressing_style": "path"}'
-                    style={{ fontFamily: "monospace", fontSize: 12 }}
-                  />
+                  <JsonConfigEditor />
                 </Form.Item>
               ),
             },

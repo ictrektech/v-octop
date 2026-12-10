@@ -37,11 +37,12 @@ def build_composer_context(
     target_agent_ids: list[str] | None,
     model_ref: str | None,
     default_model: str | None,
+    knowledge_base_ids: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Snapshot of per-turn composer selections for history display chips.
 
     Shared by dashboard chat and cron agent runs so MessageBubble can render
-    connector / skill / model tags the same way.
+    connector / skill / knowledge / model tags the same way.
 
     Only stamped on newly written HumanMessages — existing history is not
     backfilled when job/chat settings change.
@@ -49,6 +50,8 @@ def build_composer_context(
     ctx: dict[str, Any] = {}
     if mcp_servers:
         ctx["connectors"] = list(mcp_servers)
+    if knowledge_base_ids:
+        ctx["knowledgeBaseIds"] = [str(item) for item in knowledge_base_ids if str(item).strip()]
     if skills:
         ctx["skills"] = list(skills)
     if target_agent_ids:
@@ -58,6 +61,31 @@ def build_composer_context(
     if model and model != default:
         ctx["model"] = model
     return ctx or None
+
+
+def stamp_composer_fields(request: dict[str, Any], **updates: Any) -> None:
+    """Add chip fields onto the turn's human message after the request exists."""
+    messages = request.get("messages")
+    if not isinstance(messages, list):
+        return
+    for message in messages:
+        kwargs = getattr(message, "additional_kwargs", None)
+        if not isinstance(kwargs, dict):
+            continue
+        role = str(getattr(message, "type", None) or getattr(message, "role", "")).lower()
+        if role not in {"human", "user"}:
+            continue
+        current = kwargs.get(COMPOSER_CTX_KEY)
+        ctx = dict(current) if isinstance(current, dict) else {}
+        connectors = updates.get("connectors")
+        if isinstance(connectors, list) and connectors:
+            ctx["connectors"] = [str(item) for item in connectors if str(item).strip()]
+        knowledge = updates.get("knowledge_base_ids")
+        if isinstance(knowledge, list) and knowledge:
+            ctx["knowledgeBaseIds"] = [str(item) for item in knowledge if str(item).strip()]
+        if ctx:
+            kwargs[COMPOSER_CTX_KEY] = ctx
+        return
 
 
 try:
@@ -109,6 +137,26 @@ def resolve_user_id_for_message(
     if agent_owner_id is not None and agent_owner_id > 0:
         return agent_owner_id
     return 0
+
+
+def conversation_api_user_id(msg: InboundMessage) -> int | None:
+    """Octop user who may call ``octop_api`` for this message, or ``None``.
+
+    Dashboard, CLI, and MCP put the Octop user id in ``subject_id``. External IM
+    subjects are a different identity space, so a numeric id there is not an
+    Octop user and must not inherit the agent owner's API permissions.
+    """
+    if msg.channel_type not in (
+        ThreadRegistry.CHANNEL_DASHBOARD,
+        ThreadRegistry.CHANNEL_CLI,
+        ThreadRegistry.CHANNEL_MCP,
+    ):
+        return None
+    try:
+        user_id = int(subject_id_from_message(msg))
+    except (ValueError, TypeError):
+        return None
+    return user_id if user_id > 0 else None
 
 
 def subject_id_from_message(msg: InboundMessage) -> str:

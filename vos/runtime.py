@@ -312,6 +312,29 @@ async def main():
         app = build_app(server)
         app.title = "v-Octop API"
         app.version = os.environ.get("VOS_APP_VERSION", "0.0.0")
+        app.servers = [{"url": "/app/com.ictrek.v-octop"}]
+        app.description = """## VOS session / VOS 会话
+
+Sign in to VOS and open v-Octop before using this same-origin reference.
+Requests use your v-Octop session cookie. The gateway authenticates to
+the runtime for your account. Protected routes return 401 without a valid
+session. Resource and role permissions still apply.
+
+先登录 VOS 并打开 v-Octop，再使用此同源 API 参考。请求使用当前
+v-Octop 会话 Cookie，网关为当前账号完成运行时鉴权。没有有效会话时，
+受保护接口返回 401。各接口仍检查角色权限和资源访问范围。
+
+## Octop 1.0.3b11
+
+Open Personalization → Memory → Memory tree to expand saved topics, select
+an entity in the knowledge graph, or open a scheduled task's run history.
+The Memory, Knowledge and Cron sections below describe the corresponding
+routes and schemas.
+
+在「个性化 → 记忆 → 记忆树」逐层展开主题，在知识库图谱中查看
+实体及关联，或在任务中查看定时运行记录。对应接口与字段见下方
+Memory、Knowledge 和 Cron 分组。
+"""
         await uvicorn.Server(
             uvicorn.Config(
                 app, host="127.0.0.1", port=int(os.environ["VA_PORT"]), log_level="warning"

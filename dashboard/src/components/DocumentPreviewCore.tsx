@@ -9,7 +9,15 @@
  * widths in one layout tree — avoids the classic antd scroll/ellipsis drift.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Button, Image, Tabs } from "antd";
 import { ArrowDownToLine } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -18,7 +26,9 @@ import { isNotFoundApiError } from "../utils/apiError";
 import type { DocKind } from "../utils/docKind";
 import styles from "./DocumentPreviewCore.module.less";
 import DocumentPreviewLoading from "./DocumentPreviewLoading";
-import PdfDocumentPreview, { PdfViewerSkeleton } from "./PdfDocumentPreview";
+import { PdfViewerSkeleton } from "./PdfViewerSkeleton";
+
+const PdfDocumentPreview = lazy(() => import("./PdfDocumentPreview"));
 
 export interface DocumentPreviewCoreProps {
   kind: DocKind;
@@ -137,6 +147,16 @@ async function extractXlsxMediaDataUrls(
   }
   return items;
 }
+
+/** docx-preview options; the narrow-layout CSS targets the DOM they produce. */
+export const DOCX_RENDER_OPTIONS = {
+  className: "docx-doc",
+  inWrapper: true,
+  breakPages: true,
+  ignoreWidth: false,
+  ignoreHeight: false,
+  useBase64URL: true,
+};
 
 /** Absolute lengths beyond this (≈ 27″) are treated as corrupt DOCX metrics. */
 const DOCX_MAX_LENGTH_PT = 2000;
@@ -441,14 +461,12 @@ export default function DocumentPreviewCore({
           }
           const { renderAsync } = await import("docx-preview");
           if (containerRef.current && !cancelled) {
-            await renderAsync(buf, containerRef.current, undefined, {
-              className: "docx-doc",
-              inWrapper: true,
-              breakPages: true,
-              ignoreWidth: false,
-              ignoreHeight: false,
-              useBase64URL: true,
-            });
+            await renderAsync(
+              buf,
+              containerRef.current,
+              undefined,
+              DOCX_RENDER_OPTIONS,
+            );
             if (!cancelled && containerRef.current) {
               neutralizeDocxPreviewChrome(containerRef.current);
               sanitizeDocxPreviewLayout(containerRef.current);
@@ -612,7 +630,9 @@ export default function DocumentPreviewCore({
     }
     return (
       <div className={styles.documentPreview}>
-        <PdfDocumentPreview fileUrl={src} filename={filename} />
+        <Suspense fallback={<PdfViewerSkeleton percent={downloadPercent} />}>
+          <PdfDocumentPreview fileUrl={src} filename={filename} />
+        </Suspense>
       </div>
     );
   }

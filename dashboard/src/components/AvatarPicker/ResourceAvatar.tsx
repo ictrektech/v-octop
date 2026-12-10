@@ -23,6 +23,7 @@ export function ResourceAvatar({
   presets,
   className,
   large = false,
+  size,
 }: {
   url?: string | null;
   icon?: string | null;
@@ -30,6 +31,8 @@ export function ResourceAvatar({
   presets: AvatarPresetCatalog;
   className?: string;
   large?: boolean;
+  /** Box size in px. Overrides the default 56px preview when set. */
+  size?: number;
 }) {
   const trimmed = url?.trim() || "";
   const { src, loadState } = useAuthImageSrc(trimmed);
@@ -38,9 +41,19 @@ export function ResourceAvatar({
   const portrait = !photo && Boolean(preset.src);
   const plain = preset.tone === "plain" || (!preset.src && !preset.bg);
   const tinted = !photo && !portrait && !plain && Boolean(preset.bg);
-  const style: CSSProperties | undefined = tinted
-    ? { background: preset.bg, color: preset.fg }
-    : undefined;
+  const style: CSSProperties | undefined =
+    size != null || tinted
+      ? {
+          ...(size != null
+            ? {
+                width: size,
+                height: size,
+                borderRadius: Math.max(4, Math.round(size / 4)),
+              }
+            : null),
+          ...(tinted ? { background: preset.bg, color: preset.fg } : null),
+        }
+      : undefined;
   const PresetIcon = preset.Icon;
   return (
     <span
@@ -48,6 +61,7 @@ export function ResourceAvatar({
         styles.preview,
         large && styles.previewLarge,
         portrait && styles.previewPortrait,
+        size != null && styles.previewSized,
         className,
       )}
       style={style}
