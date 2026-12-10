@@ -7,6 +7,7 @@ WORKDIR /build/dashboard
 COPY dashboard/package*.json ./
 RUN npm ci --registry=${NPM_REGISTRY} --no-audit
 COPY dashboard/ ./
+COPY src/octop/infra/gateway/channels/catalog.json /build/src/octop/infra/gateway/channels/catalog.json
 ENV VITE_BASE_PATH=/app/com.ictrek.v-octop/ VITE_VOS=1 NODE_OPTIONS=--max-old-space-size=4096
 RUN npm run build
 
