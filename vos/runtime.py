@@ -20,7 +20,11 @@ from octop.api.app import build_app
 from octop.infra.agents.manager import AgentCreateSpec
 from octop.infra.auth.tokens import PURPOSE_ACCESS, sign_token
 from octop.infra.server import OctopServer
-from octop.infra.vos import synchronize_hybrag_connector, synchronize_mcphub
+from octop.infra.vos import (
+    synchronize_hybrag_connector,
+    synchronize_mcphub,
+    unique_scheduler_models,
+)
 
 log = logging.getLogger("v-Octop")
 _decision_synced = False
@@ -88,7 +92,7 @@ async def synchronize(server):
         )
     for api in ["openai-completions", "openai-responses", "anthropic-messages"]:
         name = "vos-" + api
-        values = groups.get(api, [])
+        values = unique_scheduler_models(groups.get(api, []))
         current = repo.get_by_name(name)
         fields = {
             "kind": "anthropic" if api == "anthropic-messages" else "openai",
@@ -114,7 +118,7 @@ async def synchronize(server):
         "base_url": os.environ["VA_SCHEDULER_URL"] + "/v1",
         "api_key": os.environ["VA_SCHEDULER_KEY"],
         "extra_json": json.dumps({"purpose": "embedding"}),
-        "models_json": json.dumps(embedding),
+        "models_json": json.dumps(unique_scheduler_models(embedding)),
     }
     if current:
         repo.update(current.id, **fields, enabled=bool(embedding))
@@ -127,6 +131,8 @@ async def synchronize(server):
             if endpoint not in row["endpoints"]:
                 continue
             name = "vos-" + capability + "-" + row["id"]
+            if name in seen:
+                continue
             seen.add(name)
             current = voice_repo.get_by_name(name)
             extra = {"model": row["id"]}

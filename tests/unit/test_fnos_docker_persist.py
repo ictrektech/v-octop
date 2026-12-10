@@ -48,14 +48,13 @@ def test_build_fpk_lite_pins_the_lite_image_tag() -> None:
     assert 'image_tag="${FPK_IMAGE_TAG:-${VER}-full}"' in text
 
 
-def test_publish_workflows_keep_lite_when_full_is_incomplete() -> None:
+def test_vos_release_workflows_exclude_upstream_publishers() -> None:
     workflows = REPO / ".github/workflows"
-    docker = (workflows / "docker-publish.yml.upstream").read_text(encoding="utf-8")
-    fnos = (workflows / "fnos-build-fpk.yml.upstream").read_text(encoding="utf-8")
-    assert "until both amd64 and arm64 exist" in docker
-    assert 'echo "full=false"' in fnos
-    assert "Skipping the full FnOS package" in fnos
-    assert "--sync-notes" in fnos
+    assert not (workflows / "docker-publish.yml").exists()
+    assert not (workflows / "fnos-build-fpk.yml").exists()
+    release = (workflows / "vos-release.yml").read_text(encoding="utf-8")
+    assert 'tags: ["vos-v-octop-v*"]' in release
+    assert "Build pull-mode package" in release
 
 
 def test_build_fpk_writes_store_version_not_pep440() -> None:

@@ -12,7 +12,7 @@
 
 ## 模型
 
-在 V-Scheduler 中配置模型后，v-Octop 每分钟自动刷新当前 VOS 用户可见的模型。支持聊天、Responses 和 Messages 接口，无需填写模型 API Key。视觉模型保留图片输入能力。纯文本补全模型不进入 Agent 工具执行列表。
+在 V-Scheduler 中配置模型后，v-Octop 每分钟自动刷新当前 VOS 用户可见的模型。支持聊天、Responses 和 Messages 接口，无需填写模型 API Key。视觉模型保留图片输入能力。纯文本补全模型不进入 Agent 工具执行列表。多个调度路由返回同一个模型时，托管提供商只显示一个模型条目。升级后会在启动专家之前自动修复已保存的重复条目。
 
 ## VOS 应用
 

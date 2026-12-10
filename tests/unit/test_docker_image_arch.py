@@ -54,18 +54,12 @@ def test_clean_import_is_not_sigill() -> None:
     assert not native_import_failed(0, "")
 
 
-def test_docker_publish_still_builds_arm64() -> None:
-    """Retain upstream ARM checks without re-enabling its non-VOS publisher."""
+def test_vos_publish_checks_native_amd64_and_arm64_images() -> None:
     root = Path(__file__).resolve().parents[2]
-    text = (root / ".github/workflows/docker-publish.yml.upstream").read_text(encoding="utf-8")
-    assert "linux/arm64" in text
-    assert "ubuntu-24.04-arm" in text
-    assert "A package on the missing CPU will not run." in text
-    assert "until both amd64 and arm64 exist" in text
-    boot = text.index("test_docker_image_runs_on_this_cpu_and_stays_disabled")
-    push = text.index('docker push "$tag"')
-    assert boot < push
-    assert "--noconftest" in text
-    assert "github.event_name == 'workflow_dispatch' && github.sha" in text
-    assert "load: true" in text
-    assert "fail-fast: false" in text
+    build = (root / "build_image.sh").read_text(encoding="utf-8")
+    manifest = (root / "ictrek.app/src/manifest.yml").read_text(encoding="utf-8")
+    assert "arch: [amd64, arm64]" in manifest
+    assert "--target amd|arm" in build
+    assert build.index("/opt/v-octop/verify_runtime.mjs") < build.index(
+        'docker push "${IMAGE}:${TAG}"'
+    )

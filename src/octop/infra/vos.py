@@ -7,14 +7,18 @@ import os
 import re
 import sys
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
 import httpx
 
 from octop.infra.db.repos.connectors import ConnectorRepo
+
+if TYPE_CHECKING:
+    from octop.infra.crypto.sealed_repos import SealedProviderRepo
 
 MCPHUB_KIND = "mcphub"
 _MCPHUB_ID = re.compile(r"mcphub__[0-9a-f]{24}")
@@ -89,6 +93,42 @@ def mcphub_harness_config(server_id: str) -> dict[str, Any]:
 def vos_mcp_server_names() -> list[str]:
     """Account-scoped product capabilities, independent of optional connectors."""
     return ["vos-apps", "photocraft"] if os.environ.get("VA_SKILLS_DIR") else []
+
+
+def unique_scheduler_models(
+    models: Iterable[dict[str, object]],
+) -> list[dict[str, object]]:
+    """Keep one entry per qualified model and preserve its advertised inputs."""
+    by_id: dict[str, dict[str, object]] = {}
+    for model in models:
+        model_id = model.get("id")
+        if not isinstance(model_id, str) or not model_id:
+            continue
+        previous = by_id.setdefault(model_id, dict(model))
+        inputs = model.get("input")
+        old_inputs = previous.get("input")
+        if isinstance(inputs, list) and isinstance(old_inputs, list):
+            previous["input"] = list(
+                dict.fromkeys(value for value in [*old_inputs, *inputs] if isinstance(value, str))
+            )
+    return list(by_id.values())
+
+
+def repair_scheduler_providers(repo: SealedProviderRepo, base_url: str) -> None:
+    """Repair persisted managed models before the harness loads its providers."""
+    for name in (
+        "vos-openai-completions",
+        "vos-openai-responses",
+        "vos-anthropic-messages",
+        "vos-embeddings",
+    ):
+        row = repo.get_by_name(name)
+        if row is None or row.base_url != base_url:
+            continue
+        models = row.get_models()
+        unique = unique_scheduler_models(models)
+        if unique != models:
+            repo.update(row.id, models_json=json.dumps(unique, ensure_ascii=False))
 
 
 async def synchronize_hybrag_connector(services: Any, user_id: int) -> None:

@@ -82,6 +82,10 @@ Merged Octop `1.0.3b11` from `upstream/main` at `5a8fbf81`. The dashboard includ
 
 VOS login and tenant isolation, Scheduler model and knowledge-base defaults, HybRAG and MCPHub discovery, product MCP tools, and VOS operations remain integrated. Upstream connector sharing and stored-provider credential checks apply to the updated dashboard.
 
+## V-Scheduler catalog recovery
+
+When multiple Scheduler routes expose the same qualified model, v-Octop imports one entry per managed provider. It repairs duplicate managed rows already stored in an account before starting experts. Open v-Octop again after upgrading and check the model selector. The existing provider and resolved-model API schemas are unchanged.
+
 ## VOS operations
 
 Open Admin → Application Settings → VOS Operations. Only a VOS super administrator can authorize a diagnostics grant, which lasts up to 15 minutes. View application and workflow state, container health, filtered logs, Docker-published ports and unused images. Enable expert access when authorizing to use `vos_diagnostics` in your experts. The grant and any expert access end when you close it or sign out of v-Octop.
