@@ -35,8 +35,38 @@ x-v-octop-base: &v-octop-base
   security_opt:
     - seccomp:unconfined
     - apparmor:unconfined
+  entrypoint:
+    - /bin/sh
+    - -ec
+    - |
+      fail() { echo 'VOS storage not ready: check the original data mount' >&2; exit 1; }
+      # Reject read-only mounts and an unmounted /share on the root filesystem.
+      awk '$$5 == "/data" && $$6 ~ /^rw(,|$$)/ && $$4 !~ /^\/share\// {ok=1} END {exit !ok}' /proc/self/mountinfo || fail
+      test -w /data || fail
+      # Keep the witness outside user data. Never initialize a replacement directory.
+      test ! -L /data/.vos-volume-id || fail
+      if test -f /vos-check/id; then
+        test -s /vos-check/id && test -f /data/.vos-volume-id && test "$$(cat /vos-check/id)" = "$$(cat /data/.vos-volume-id)" || fail
+      else
+        if test ! -e /data/.vos-volume-id; then
+          (set -C; cat /proc/sys/kernel/random/uuid > /data/.vos-volume-id) || fail
+        fi
+        test -s /data/.vos-volume-id || fail
+        cp /data/.vos-volume-id /vos-check/new && mv /vos-check/new /vos-check/id || fail
+      fi
+      exec "$$@"
+    - storage-check
+  command: ["/opt/v-octop/bin/entrypoint"]
   volumes:
-    - ${VOS_APP_STORAGE_PATH}/data:/data
+    - type: bind
+      source: /var/run/vos/apps/com.ictrek.v-octop
+      target: /var/run/vos/apps/com.ictrek.v-octop
+      bind: {create_host_path: true}
+    - type: bind
+      source: ${VOS_APP_STORAGE_PATH}/data
+      target: /data
+      bind: {create_host_path: false}
+    - storage-check:/vos-check
     # The root gateway handles the allowlisted VOS operations. Tenant jails do
     # not mount /var/run and receive only a read-only diagnostics capability.
     - /var/run/docker.sock:/var/run/docker.sock
@@ -73,7 +103,7 @@ services:
     <<: *v-octop-base
     profiles: ["amd-cpu"]
     image: ${V_AGENT_AMD_IMAGE}
-    pull_policy: always
+    pull_policy: missing
     mem_limit: ${V_AGENT_MEM_LIMIT:-8g}
     cpus: ${V_AGENT_CPU_LIMIT:-4}
 
@@ -81,10 +111,13 @@ services:
     <<: *v-octop-base
     profiles: ["arm-cpu"]
     image: ${V_AGENT_ARM_IMAGE}
-    pull_policy: always
+    pull_policy: missing
     mem_limit: ${V_AGENT_MEM_LIMIT:-8g}
     cpus: ${V_AGENT_CPU_LIMIT:-4}
 
 networks:
   vos_default:
     external: true
+
+volumes:
+  storage-check: {}

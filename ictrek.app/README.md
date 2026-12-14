@@ -91,3 +91,9 @@ When multiple Scheduler routes expose the same qualified model, v-Octop imports 
 Open Admin → Application Settings → VOS Operations. Only a VOS super administrator can authorize a diagnostics grant, which lasts up to 15 minutes. View application and workflow state, container health, filtered logs, Docker-published ports and unused images. Enable expert access when authorizing to use `vos_diagnostics` in your experts. The grant and any expert access end when you close it or sign out of v-Octop.
 
 Review the target preview and enter its full ID for each restart, stop or cleanup. The preview is single-use and expires in 60 seconds. Restart applies to installed applications. Stop and container cleanup apply to eligible older versions of installed apps. Cleanup preserves volumes. Image removal is limited to unused untagged images without digests. The v-Octop gateway holds the Docker socket. Tenant jails receive a read-only capability for authorized diagnostics and cannot access the socket. The panel includes the bilingual API reference.
+
+## VOS offline startup / 离线启动
+
+离线启动需要本机已缓存所选平台的镜像，且原存储已挂载并可写。应用会自动重建临时运行目录。请保留数据中的隐藏文件 .vos-volume-id。若日志出现 VOS storage not ready，请恢复原存储和标记后重新启用应用。离线时依赖外网的功能仍需联网。API、端口和认证方式保持不变。
+
+Offline startup requires cached images for the selected platform and the original writable storage. The app recreates its temporary runtime directory. Keep the hidden .vos-volume-id file with the data. If the log shows VOS storage not ready, restore the original mount and marker before enabling the app again. Online features still require connectivity. APIs, ports and authentication are unchanged.

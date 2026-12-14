@@ -328,7 +328,7 @@ verify_package() {
   compose_text="$(tar xOf "$app_tarball" docker-compose.yml)"
   grep -q 'HeadersRegexp' <<< "$compose_text" \
     && die "Traefik v3 requires HeaderRegexp, not HeadersRegexp"
-  grep -Fq '${VOS_APP_STORAGE_PATH}/data:/data' <<< "$compose_text" \
+  grep -Fq 'source: ${VOS_APP_STORAGE_PATH}/data' <<< "$compose_text" \
     || die "compose must mount VOS_APP_STORAGE_PATH/data at /data"
 
   routers_text="$(tar xOf "$app_tarball" routers.yml)"
@@ -396,5 +396,6 @@ tar czf "$APP_TARBALL" -C "$STAGE_DIR" \
 cp "$APP_TARBALL" "${PACKAGE_ROOT}/app.tar.gz"
 tar cf "$PACKAGE_PATH" -C "$PACKAGE_ROOT" app.tar.gz
 
+python3 "$(dirname "${BASH_SOURCE[0]}")/check_offline.py" "$APP_TARBALL"
 verify_package "$PACKAGE_PATH" "$APP_TARBALL"
 log "Done: ${PACKAGE_PATH}"

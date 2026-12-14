@@ -27,3 +27,7 @@ Open Connectors → API Reference after signing in. `GET /app/com.ictrek.v-octop
 ## VOS Operations
 
 A VOS super administrator can open Admin → Application Settings → VOS Operations and authorize diagnostics for up to 15 minutes. Read application, workflow and container status, logs, published ports and image inventory. Select expert access at authorization to use the read-only `vos_diagnostics` tool. To restart an installed app, stop or remove an eligible old container, or remove an unreferenced, untagged image without repository digests, review the preview and enter the full target ID within 60 seconds. The VOS Operations API reference is in the same panel.
+
+## Offline startup and storage
+
+Offline startup requires cached images for the selected platform and the original writable storage. The app recreates its temporary runtime directory. Keep the hidden .vos-volume-id file with the data. If the log shows VOS storage not ready, restore the original mount and marker before enabling the app again. Online features still require connectivity. APIs, ports and authentication are unchanged.
